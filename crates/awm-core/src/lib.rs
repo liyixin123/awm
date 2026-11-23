@@ -1,0 +1,8 @@
+//! Core domain library for Agent Workspace Manager (AWM).
+//!
+//! 职责：
+//! - 定位 agent-workspace 仓库目录与仓库外运行数据目录
+//! - 扫描并解析仓库内留痕（tasks/YYYY-MM-DD/<name>/）与仓库外工作流记录
+//! - 提供统一的筛选、统计与只读清理候选计算，供 awm-cli 与 awm-gui 共同复用
+//!
+//! 详细设计见 `docs/v1-design.md`。

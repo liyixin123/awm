@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/awm-core",
+    "crates/awm-cli",
+    "crates/awm-gui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Agent Workspace Manager: Rust core, Agent-friendly CLI, and GPUI desktop app"
+
+[workspace.dependencies]
+awm-core = { path = "crates/awm-core" }
+# 计划依赖（核对 docs/v1-design.md 后再按需启用并锁定版本）：
+# serde = { version = "1", features = ["derive"] }
+# serde_json = "1"
+# clap = { version = "4", features = ["derive"] }
+# gpui = "..."
+# gpui-component = "..."

@@ -1,0 +1,13 @@
+[package]
+name = "awm-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Agent-friendly CLI for Agent Workspace Manager"
+
+[[bin]]
+name = "awm"
+path = "src/main.rs"
+
+[dependencies]
+awm-core.workspace = true

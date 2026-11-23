@@ -1,0 +1,13 @@
+[package]
+name = "awm-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native GPUI desktop app for Agent Workspace Manager"
+
+[[bin]]
+name = "awm-gui"
+path = "src/main.rs"
+
+[dependencies]
+awm-core.workspace = true

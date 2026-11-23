@@ -1,0 +1,8 @@
+[package]
+name = "awm-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core domain library for scanning, parsing, and analyzing agent-workspace tasks"
+
+[dependencies]
