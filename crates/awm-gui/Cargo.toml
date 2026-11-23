@@ -16,3 +16,10 @@ gpui = { package = "gpui-pre", version = "=0.3.12" }
 gpui-component = "=0.10.0"
 gpui-kit-assets = "=0.10.0"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "runtime_shaders", "x11", "wayland"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "3"

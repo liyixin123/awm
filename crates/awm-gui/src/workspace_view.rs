@@ -21,7 +21,7 @@ use gpui_component::{
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
 };
 
-use crate::shell::Shell;
+use crate::{detail_view::DetailView, shell::Shell};
 
 actions!(awm, [RefreshWorkspace]);
 
@@ -33,6 +33,7 @@ struct WorkspaceSnapshot {
 
 pub struct WorkspaceView {
     shell: Shell,
+    detail: Entity<DetailView>,
     workspace: Option<Workspace>,
     load_error: Option<String>,
     loading: bool,
@@ -76,6 +77,7 @@ impl WorkspaceView {
         window.focus(&focus, cx);
         let mut view = Self {
             shell: Shell::new(current_month),
+            detail: cx.new(|_| DetailView::default()),
             workspace: None,
             load_error: None,
             loading: false,
@@ -114,6 +116,7 @@ impl WorkspaceView {
                         view.workspace = Some(snapshot.workspace);
                         view.shell
                             .replace_scan(snapshot.scan, snapshot.reclaimable_by_task);
+                        view.update_detail(true, cx);
                         view.load_error = None;
                     }
                     Err(error) => view.load_error = Some(error.to_string()),
@@ -127,6 +130,7 @@ impl WorkspaceView {
 
     fn update_filter(&mut self, update: impl FnOnce(&mut TaskFilter), cx: &mut Context<Self>) {
         self.shell.update_filter(update);
+        self.update_detail(false, cx);
         if self.shell.task_count() > 0 {
             self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
         }
@@ -395,6 +399,7 @@ impl WorkspaceView {
             .when(!active, |row| row.hover(|style| style.bg(theme.list_hover)))
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.shell.select(&id);
+                view.update_detail(false, cx);
                 cx.notify();
             }))
             .child(
@@ -459,27 +464,19 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn detail_pane(&self, cx: &Context<Self>) -> impl gpui::IntoElement {
+    fn update_detail(&self, refresh: bool, cx: &mut Context<Self>) {
         if let Some(task) = self.shell.selected() {
-            v_flex()
-                .size_full()
-                .gap_2()
-                .p_6()
-                .child(
-                    div()
-                        .text_2xl()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(task.title.clone()),
-                )
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(status_label(&task.status))
-                        .child(task.date.clone())
-                        .child(source_label(task.source)),
-                )
+            self.detail
+                .update(cx, |view, cx| view.set_task(task, refresh, cx));
+        } else if refresh {
+            self.detail
+                .update(cx, |view, _| *view = DetailView::default());
+        }
+    }
+
+    fn detail_pane(&self, cx: &Context<Self>) -> AnyElement {
+        if self.shell.selected().is_some() {
+            self.detail.clone().into_any_element()
         } else {
             v_flex()
                 .size_full()
@@ -488,6 +485,7 @@ impl WorkspaceView {
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child("Select a Task to view its details")
+                .into_any_element()
         }
     }
 
@@ -641,7 +639,11 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn chip(label: impl Into<gpui::SharedString>, background: Hsla, foreground: Hsla) -> gpui::Div {
+pub(crate) fn chip(
+    label: impl Into<gpui::SharedString>,
+    background: Hsla,
+    foreground: Hsla,
+) -> gpui::Div {
     div()
         .px_2()
         .rounded_full()

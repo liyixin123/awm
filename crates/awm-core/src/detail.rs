@@ -72,32 +72,34 @@ pub fn task_context(task: &TaskSummary) -> TaskContext {
     {
         context.readme = read_optional_markdown(workflow, "context.md", &mut context.warnings);
         match read_record(workflow) {
-            Ok(mut record) => {
-                if let Some(fields) = record.as_object_mut() {
-                    context.workflow_fields = Some(
-                        [
-                            "schema_version",
-                            "id",
-                            "title",
-                            "goal",
-                            "status",
-                            "workflow",
-                            "created_at",
-                            "updated_at",
-                            "scope",
-                            "acceptance",
-                            "outputs",
-                        ]
-                        .into_iter()
-                        .filter_map(|key| fields.remove(key).map(|value| (key.to_owned(), value)))
-                        .collect(),
-                    );
-                }
-            }
+            Ok(record) => context.workflow_fields = workflow_context_fields(record),
             Err(error) => context.warnings.push(error),
         }
     }
     context
+}
+
+/// Selects the fields shown in a standalone Workflow Record overview.
+pub fn workflow_context_fields(mut record: Value) -> Option<Map<String, Value>> {
+    let fields = record.as_object_mut()?;
+    Some(
+        [
+            "schema_version",
+            "id",
+            "title",
+            "goal",
+            "status",
+            "workflow",
+            "created_at",
+            "updated_at",
+            "scope",
+            "acceptance",
+            "outputs",
+        ]
+        .into_iter()
+        .filter_map(|key| fields.remove(key).map(|value| (key.to_owned(), value)))
+        .collect(),
+    )
 }
 
 fn read_optional_markdown(

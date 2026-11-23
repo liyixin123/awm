@@ -3,6 +3,8 @@ use gpui::{
 };
 use gpui_component::Root;
 
+mod detail_view;
+mod preview;
 mod shell;
 mod workspace_view;
 

@@ -26,7 +26,9 @@ mod workflow;
 pub use cleanup::{
     cleanup_plan, task_cleanup_plan, CleanupCandidate, CleanupOptions, CleanupPlan, CleanupSafety,
 };
-pub use detail::{resolve_task, task_context, TaskContext, TaskResolveError};
+pub use detail::{
+    resolve_task, task_context, workflow_context_fields, TaskContext, TaskResolveError,
+};
 pub use filter::TaskFilter;
 pub use inventory::{task_inventory, ArtifactFile, FileOrigin, TaskInventory};
 pub use month::{InvalidMonth, Month};

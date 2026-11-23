@@ -594,6 +594,9 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
+ "rustix",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
