@@ -1,3 +1,5 @@
+mod show;
+
 use awm_core::{scan_workspace, TaskSource, Workspace, WorkspaceError, WorkspaceOptions};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
@@ -27,6 +29,8 @@ struct Cli {
 enum Command {
     /// List Tasks in the Workspace
     List(ListArgs),
+    /// Inspect a Task by ID or directory
+    Show(show::ShowArgs),
 }
 
 #[derive(Args)]
@@ -87,6 +91,7 @@ fn main() -> ExitCode {
 
     match cli.command {
         Command::List(args) => list_tasks(&workspace, cli.json, args),
+        Command::Show(args) => show::show_task(&workspace, cli.json, args),
     }
 }
 

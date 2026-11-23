@@ -11,12 +11,16 @@ mod workspace;
 
 pub use workspace::{Workspace, WorkspaceError, WorkspaceOptions};
 
+mod detail;
 mod files;
+mod inventory;
 mod linking;
 mod scan;
 mod task;
 mod trace;
 mod workflow;
 
+pub use detail::{resolve_task, task_context, TaskContext, TaskResolveError};
+pub use inventory::{task_inventory, ArtifactFile, FileOrigin, TaskInventory};
 pub use scan::scan_workspace;
 pub use task::{ScanResult, TaskSource, TaskStatus, TaskSummary};
