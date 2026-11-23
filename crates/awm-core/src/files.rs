@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -10,17 +11,28 @@ pub(crate) struct DirectoryUsage {
 
 pub(crate) fn directory_usage(path: &Path, warnings: &mut Vec<String>) -> DirectoryUsage {
     let mut usage = DirectoryUsage::default();
+    visit_files(
+        path,
+        warnings,
+        |_| true,
+        |_, metadata| {
+            usage.file_count += 1;
+            usage.bytes = usage.bytes.saturating_add(metadata.len());
+        },
+    );
+    usage
+}
+
+pub(crate) fn visit_files(
+    path: &Path,
+    warnings: &mut Vec<String>,
+    include_entry: impl Fn(&OsStr) -> bool,
+    mut visit: impl FnMut(PathBuf, fs::Metadata),
+) {
     let mut pending = vec![PathBuf::from(path)];
     while let Some(path) = pending.pop() {
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_dir() => {}
-            Ok(_) => continue,
-            Err(error) => {
-                if error.kind() != ErrorKind::NotFound {
-                    warnings.push(format!("Cannot inspect {}: {error}", path.display()));
-                }
-                continue;
-            }
+        if !existing_directory(&path, warnings) {
+            continue;
         }
 
         let entries = match fs::read_dir(&path) {
@@ -39,12 +51,12 @@ pub(crate) fn directory_usage(path: &Path, warnings: &mut Vec<String>) -> Direct
                     continue;
                 }
             };
+            if !include_entry(&entry.file_name()) {
+                continue;
+            }
             match entry.metadata() {
                 Ok(metadata) if metadata.is_dir() => pending.push(entry.path()),
-                Ok(metadata) if metadata.is_file() => {
-                    usage.file_count += 1;
-                    usage.bytes = usage.bytes.saturating_add(metadata.len());
-                }
+                Ok(metadata) if metadata.is_file() => visit(entry.path(), metadata),
                 Ok(_) => {}
                 Err(error) => {
                     warnings.push(format!(
@@ -55,19 +67,12 @@ pub(crate) fn directory_usage(path: &Path, warnings: &mut Vec<String>) -> Direct
             }
         }
     }
-    usage
 }
 
 pub(crate) fn visible_directories(path: &Path, warnings: &mut Vec<String>) -> Vec<PathBuf> {
     let mut directories = Vec::new();
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => {}
-        Ok(_) => return directories,
-        Err(error) if error.kind() == ErrorKind::NotFound => return directories,
-        Err(error) => {
-            warnings.push(format!("Cannot inspect {}: {error}", path.display()));
-            return directories;
-        }
+    if !existing_directory(path, warnings) {
+        return directories;
     }
     let entries = match fs::read_dir(path) {
         Ok(entries) => entries,
@@ -99,4 +104,15 @@ pub(crate) fn visible_directories(path: &Path, warnings: &mut Vec<String>) -> Ve
     }
     directories.sort_unstable();
     directories
+}
+
+pub(crate) fn existing_directory(path: &Path, warnings: &mut Vec<String>) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.is_dir(),
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => {
+            warnings.push(format!("Cannot inspect {}: {error}", path.display()));
+            false
+        }
+    }
 }

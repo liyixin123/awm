@@ -1,3 +1,5 @@
+mod cleanup;
+
 use awm_core::{
     scan_workspace, Month, TaskFilter, TaskSource, TaskStatus, Workspace, WorkspaceError,
     WorkspaceOptions,
@@ -30,6 +32,8 @@ struct Cli {
 enum Command {
     /// List Tasks in the Workspace
     List(ListArgs),
+    /// List reclaimable scratch files in a read-only plan
+    CleanupPlan(cleanup::CleanupArgs),
 }
 
 #[derive(Args)]
@@ -113,6 +117,7 @@ fn main() -> ExitCode {
 
     match cli.command {
         Command::List(args) => list_tasks(&workspace, cli.json, args),
+        Command::CleanupPlan(args) => cleanup::run(&workspace, cli.json, args),
     }
 }
 

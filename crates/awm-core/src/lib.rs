@@ -11,6 +11,7 @@ mod workspace;
 
 pub use workspace::{Workspace, WorkspaceError, WorkspaceOptions};
 
+mod cleanup;
 mod files;
 mod filter;
 mod linking;
@@ -20,6 +21,7 @@ mod task;
 mod trace;
 mod workflow;
 
+pub use cleanup::{cleanup_plan, CleanupCandidate, CleanupOptions, CleanupPlan, CleanupSafety};
 pub use filter::TaskFilter;
 pub use month::{InvalidMonth, Month};
 pub use scan::scan_workspace;
