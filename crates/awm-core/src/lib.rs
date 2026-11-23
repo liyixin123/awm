@@ -24,3 +24,9 @@ pub use filter::TaskFilter;
 pub use month::{InvalidMonth, Month};
 pub use scan::scan_workspace;
 pub use task::{ScanResult, TaskSource, TaskStatus, TaskSummary};
+
+mod stats;
+pub use stats::{
+    workspace_stats, GlobalScratch, StatsResult, TaskBytes, TaskSourceCounts, TaskStatusCounts,
+    WorkspaceStats,
+};
