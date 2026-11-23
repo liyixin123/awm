@@ -37,14 +37,7 @@ pub(crate) fn scan_workflow_records(
 }
 
 fn scan_record(path: &Path, year: &str) -> Result<ScannedWorkflow, String> {
-    let metadata_path = path.join("task.json");
-    if !fs::symlink_metadata(&metadata_path).is_ok_and(|metadata| metadata.is_file()) {
-        return Err("task.json is missing or is not a regular file".into());
-    }
-    let contents = fs::read_to_string(metadata_path)
-        .map_err(|error| format!("Cannot read task.json: {error}"))?;
-    let record: Value =
-        serde_json::from_str(&contents).map_err(|error| format!("Invalid task.json: {error}"))?;
+    let record = read_record(path)?;
     let id = field(&record, "id")
         .filter(|id| {
             id.strip_prefix("TASK-")
@@ -109,6 +102,16 @@ fn scan_record(path: &Path, year: &str) -> Result<ScannedWorkflow, String> {
             .filter_map(|key| field(&record, key).map(PathBuf::from))
             .collect(),
     })
+}
+
+pub(crate) fn read_record(path: &Path) -> Result<Value, String> {
+    let metadata_path = path.join("task.json");
+    if !fs::symlink_metadata(&metadata_path).is_ok_and(|metadata| metadata.is_file()) {
+        return Err("task.json is missing or is not a regular file".into());
+    }
+    let contents = fs::read_to_string(metadata_path)
+        .map_err(|error| format!("Cannot read task.json: {error}"))?;
+    serde_json::from_str(&contents).map_err(|error| format!("Invalid task.json: {error}"))
 }
 
 fn field<'a>(record: &'a Value, key: &str) -> Option<&'a str> {

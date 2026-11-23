@@ -12,8 +12,10 @@ mod workspace;
 pub use workspace::{Workspace, WorkspaceError, WorkspaceOptions};
 
 mod cleanup;
+mod detail;
 mod files;
 mod filter;
+mod inventory;
 mod linking;
 mod month;
 mod scan;
@@ -22,7 +24,15 @@ mod trace;
 mod workflow;
 
 pub use cleanup::{cleanup_plan, CleanupCandidate, CleanupOptions, CleanupPlan, CleanupSafety};
+pub use detail::{resolve_task, task_context, TaskContext, TaskResolveError};
 pub use filter::TaskFilter;
+pub use inventory::{task_inventory, ArtifactFile, FileOrigin, TaskInventory};
 pub use month::{InvalidMonth, Month};
 pub use scan::scan_workspace;
 pub use task::{ScanResult, TaskSource, TaskStatus, TaskSummary};
+
+mod stats;
+pub use stats::{
+    workspace_stats, GlobalScratch, StatsResult, TaskBytes, TaskSourceCounts, TaskStatusCounts,
+    WorkspaceStats,
+};

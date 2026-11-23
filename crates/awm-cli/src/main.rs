@@ -1,4 +1,6 @@
 mod cleanup;
+mod show;
+mod stats;
 
 use awm_core::{
     scan_workspace, Month, TaskFilter, TaskSource, TaskStatus, Workspace, WorkspaceError,
@@ -32,6 +34,10 @@ struct Cli {
 enum Command {
     /// List Tasks in the Workspace
     List(ListArgs),
+    /// Inspect a Task by ID or directory
+    Show(show::ShowArgs),
+    /// Summarize Tasks, storage, and global scratch usage
+    Stats(stats::StatsArgs),
     /// List reclaimable scratch files in a read-only plan
     CleanupPlan(cleanup::CleanupArgs),
 }
@@ -117,6 +123,8 @@ fn main() -> ExitCode {
 
     match cli.command {
         Command::List(args) => list_tasks(&workspace, cli.json, args),
+        Command::Show(args) => show::show_task(&workspace, cli.json, args),
+        Command::Stats(args) => stats::run(&workspace, cli.json, args),
         Command::CleanupPlan(args) => cleanup::run(&workspace, cli.json, args),
     }
 }
