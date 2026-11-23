@@ -1,5 +1,5 @@
-use awm_core::{scan_workspace, Workspace, WorkspaceError, WorkspaceOptions};
-use clap::{Parser, Subcommand};
+use awm_core::{scan_workspace, TaskSource, Workspace, WorkspaceError, WorkspaceOptions};
+use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -26,7 +26,14 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// List Tasks in the Workspace
-    List,
+    List(ListArgs),
+}
+
+#[derive(Args)]
+struct ListArgs {
+    /// Show Tasks of the specified source
+    #[arg(long, value_name = "trace|workflow|linked")]
+    source: Option<TaskSource>,
 }
 
 #[derive(Serialize)]
@@ -79,12 +86,15 @@ fn main() -> ExitCode {
     };
 
     match cli.command {
-        Command::List => list_tasks(&workspace, cli.json),
+        Command::List(args) => list_tasks(&workspace, cli.json, args),
     }
 }
 
-fn list_tasks(workspace: &Workspace, json: bool) -> ExitCode {
-    let scan = scan_workspace(workspace);
+fn list_tasks(workspace: &Workspace, json: bool, args: ListArgs) -> ExitCode {
+    let mut scan = scan_workspace(workspace);
+    if let Some(source) = args.source {
+        scan.tasks.retain(|task| task.source == source);
+    }
     let mut warnings = workspace.warnings.clone();
     warnings.extend(scan.warnings);
     if json {
@@ -106,14 +116,15 @@ fn list_tasks(workspace: &Workspace, json: bool) -> ExitCode {
     }
 
     println!(
-        "{:<10} {:<12} {:>6} {:>9} {:>9} {:>11} {:>4}  ID  TITLE",
-        "DATE", "STATUS", "FILES", "RAW BYTES", "TMP BYTES", "FINAL BYTES", "WARN"
+        "{:<10} {:<12} {:<8} {:>6} {:>9} {:>9} {:>11} {:>4}  ID  TITLE",
+        "DATE", "STATUS", "SOURCE", "FILES", "RAW BYTES", "TMP BYTES", "FINAL BYTES", "WARN"
     );
     for task in scan.tasks {
         println!(
-            "{:<10} {:<12} {:>6} {:>9} {:>9} {:>11} {:>4}  {}  {}",
+            "{:<10} {:<12} {:<8} {:>6} {:>9} {:>9} {:>11} {:>4}  {}  {}",
             task.date,
             task.status.as_str(),
+            task.source.as_str(),
             task.final_count,
             task.raw_bytes,
             task.tmp_bytes,

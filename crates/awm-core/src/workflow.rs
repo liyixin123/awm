@@ -1,0 +1,132 @@
+use crate::files::{directory_usage, visible_directories};
+use crate::{TaskSource, TaskStatus, TaskSummary};
+use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub(crate) struct ScannedWorkflow {
+    pub task: TaskSummary,
+    pub original_status: String,
+    pub trace_paths: Vec<PathBuf>,
+}
+
+pub(crate) fn scan_workflow_records(
+    data_root: &Path,
+    warnings: &mut Vec<String>,
+) -> Vec<ScannedWorkflow> {
+    let mut tasks = Vec::new();
+    for year_dir in visible_directories(&data_root.join("tasks"), warnings) {
+        let Some(year) = year_dir.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if year.len() != 4 || !year.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        for path in visible_directories(&year_dir, warnings) {
+            match scan_record(&path, year) {
+                Ok(record) => tasks.push(record),
+                Err(error) => warnings.push(format!(
+                    "Cannot scan Workflow Record {}: {error}",
+                    path.display()
+                )),
+            }
+        }
+    }
+    tasks
+}
+
+fn scan_record(path: &Path, year: &str) -> Result<ScannedWorkflow, String> {
+    let metadata_path = path.join("task.json");
+    if !fs::symlink_metadata(&metadata_path).is_ok_and(|metadata| metadata.is_file()) {
+        return Err("task.json is missing or is not a regular file".into());
+    }
+    let contents = fs::read_to_string(metadata_path)
+        .map_err(|error| format!("Cannot read task.json: {error}"))?;
+    let record: Value =
+        serde_json::from_str(&contents).map_err(|error| format!("Invalid task.json: {error}"))?;
+    let id = field(&record, "id")
+        .filter(|id| {
+            id.strip_prefix("TASK-")
+                .is_some_and(|suffix| !suffix.is_empty())
+        })
+        .ok_or("Missing or invalid Workflow Record ID in task.json")?;
+    let mut warnings = Vec::new();
+    let created_at = parsed_timestamp(&record, "created_at", &mut warnings);
+    let updated_at = parsed_timestamp(&record, "updated_at", &mut warnings);
+    let date = created_at
+        .as_deref()
+        .or(updated_at.as_deref())
+        .and_then(|value| value.get(..10))
+        .map(str::to_owned)
+        .or_else(|| {
+            NaiveDate::parse_from_str(id.split('-').nth(1)?, "%Y%m%d")
+                .ok()
+                .map(|date| date.to_string())
+        })
+        .unwrap_or_else(|| format!("{year}-01-01"));
+    let original_status = field(&record, "status").unwrap_or_default();
+    let status = TaskStatus::parse(original_status);
+    if original_status.is_empty() {
+        warnings.push("Missing status in task.json".into());
+    } else if let TaskStatus::Unknown(original) = &status {
+        if !original.is_empty() {
+            warnings.push(format!("Unknown status in task.json: {original:?}"));
+        }
+    }
+    let raw_bytes = directory_usage(&path.join("input"), &mut warnings).bytes;
+    let output = directory_usage(&path.join("output"), &mut warnings);
+    let tmp_bytes = visible_directories(&path.join("runs"), &mut warnings)
+        .iter()
+        .fold(0u64, |bytes, run| {
+            bytes.saturating_add(directory_usage(&run.join("scratch"), &mut warnings).bytes)
+        });
+    let task = TaskSummary {
+        id: id.to_owned(),
+        title: field(&record, "title").unwrap_or(id).to_owned(),
+        date,
+        created_at,
+        updated_at,
+        status,
+        source: TaskSource::Workflow,
+        workflow_type: field(&record, "workflow").map(str::to_owned),
+        workflow_record_id: Some(id.to_owned()),
+        workflow_reference: None,
+        summary: field(&record, "goal").map(str::to_owned),
+        trace_dir: None,
+        workflow_dir: Some(path.to_owned()),
+        final_count: output.file_count,
+        raw_bytes,
+        tmp_bytes,
+        final_bytes: output.bytes,
+        warnings,
+    };
+    Ok(ScannedWorkflow {
+        task,
+        original_status: original_status.to_owned(),
+        trace_paths: ["trace_dir", "trace_path"]
+            .into_iter()
+            .filter_map(|key| field(&record, key).map(PathBuf::from))
+            .collect(),
+    })
+}
+
+fn field<'a>(record: &'a Value, key: &str) -> Option<&'a str> {
+    record
+        .get(key)?
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn parsed_timestamp(record: &Value, key: &str, warnings: &mut Vec<String>) -> Option<String> {
+    let value = field(record, key)?;
+    let iso = value.replace(' ', "T");
+    if DateTime::parse_from_rfc3339(value).is_ok()
+        || NaiveDateTime::parse_from_str(&iso, "%Y-%m-%dT%H:%M:%S%.f").is_ok()
+    {
+        return Some(iso);
+    }
+    warnings.push(format!("Invalid {key} in task.json: {value:?}"));
+    None
+}

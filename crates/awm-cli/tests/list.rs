@@ -263,3 +263,74 @@ fn explicit_invalid_paths_fail_even_when_a_workspace_is_discoverable() {
             .contains(flag));
     }
 }
+
+#[test]
+fn list_filters_all_sources_in_json_and_table_formats() {
+    let fixture = fixture();
+    let cwd = fixture.path().join("cwd");
+    let data = fixture.path().join("data");
+    fs::create_dir(cwd.join("workflows")).unwrap();
+    let linked_id = "TASK-20261004-120000-a12345fedcba";
+    let standalone_id = "TASK-20261004-130000-0123456789ab";
+    for (id, title) in [
+        (linked_id, "Record Behind Trace"),
+        (standalone_id, "Workflow Only"),
+    ] {
+        let path = data.join("tasks/2026").join(id);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("task.json"),
+            serde_json::json!({
+                "id": id, "title": title, "status": "pending", "created_at": "2026-10-04T06:00:00Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    for (name, title, reference) in [
+        ("trace", "Trace Only", "无"),
+        ("linked", "Linked Title", linked_id),
+    ] {
+        let path = cwd.join("tasks/2026-10-04").join(name);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("README.md"), format!(
+            "# {title}\n- **Date**: 2026-10-04\n- **Status**: pending\n- **Workflow Record**: {reference}\n"
+        )).unwrap();
+    }
+    for (source, id) in [
+        ("trace", "trace:2026-10-04/trace"),
+        ("workflow", standalone_id),
+        ("linked", linked_id),
+    ] {
+        let mut cmd = awm(fixture.path());
+        cmd.args(["list", "--source", source, "--data-root"])
+            .arg(&data);
+        let table = cmd.output().unwrap();
+        assert!(
+            table.status.success(),
+            "{}",
+            String::from_utf8_lossy(&table.stderr)
+        );
+        let table = String::from_utf8(table.stdout).unwrap();
+        assert_eq!(table.lines().count(), 2, "{table}");
+        assert!(table.lines().next().unwrap().contains("SOURCE"));
+        assert!(table
+            .lines()
+            .nth(1)
+            .unwrap()
+            .split_ascii_whitespace()
+            .any(|cell| cell == source));
+        assert!(table.contains(id), "{table}");
+
+        let output = cmd.arg("--json").output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(envelope["data"].as_array().unwrap().len(), 1);
+        assert_eq!(envelope["data"][0]["id"], id);
+        assert_eq!(envelope["data"][0]["source"], source);
+    }
+}

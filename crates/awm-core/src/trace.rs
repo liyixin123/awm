@@ -1,38 +1,35 @@
-use crate::files::directory_usage;
-use crate::{ScanResult, TaskSource, TaskStatus, TaskSummary, Workspace};
+use crate::files::{directory_usage, visible_directories};
+use crate::{TaskSource, TaskStatus, TaskSummary};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-pub fn scan_workspace(workspace: &Workspace) -> ScanResult {
-    let mut result = ScanResult::default();
-    if let Some(trace_root) = &workspace.trace_root {
-        for date_dir in visible_directories(trace_root, &mut result.warnings) {
-            let Some(date) = date_dir.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if !valid_date(date) {
-                continue;
-            }
-            for trace_dir in visible_directories(&date_dir, &mut result.warnings) {
-                if let Some(name) = trace_dir.file_name().and_then(|name| name.to_str()) {
-                    result.tasks.push(scan_trace(&trace_dir, date, name));
-                } else {
-                    result.warnings.push(format!(
-                        "Skipping Trace with a non-UTF-8 directory name: {}",
-                        trace_dir.display()
-                    ));
-                }
+pub(crate) struct ScannedTrace {
+    pub task: TaskSummary,
+    pub original_status: String,
+}
+
+pub(crate) fn scan_traces(trace_root: &Path, warnings: &mut Vec<String>) -> Vec<ScannedTrace> {
+    let mut tasks = Vec::new();
+    for date_dir in visible_directories(trace_root, warnings) {
+        let Some(date) = date_dir.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !valid_date(date) {
+            continue;
+        }
+        for trace_dir in visible_directories(&date_dir, warnings) {
+            if let Some(name) = trace_dir.file_name().and_then(|name| name.to_str()) {
+                tasks.push(scan_trace(&trace_dir, date, name));
+            } else {
+                warnings.push(format!(
+                    "Skipping Trace with a non-UTF-8 directory name: {}",
+                    trace_dir.display()
+                ));
             }
         }
     }
-    result.tasks.sort_by(|left, right| {
-        right
-            .date
-            .cmp(&left.date)
-            .then_with(|| left.id.cmp(&right.id))
-    });
-    result
+    tasks
 }
 
 fn valid_date(date: &str) -> bool {
@@ -41,40 +38,7 @@ fn valid_date(date: &str) -> bool {
         && date.len() == 10
 }
 
-pub(crate) fn visible_directories(path: &Path, warnings: &mut Vec<String>) -> Vec<PathBuf> {
-    let mut directories = Vec::new();
-    let entries = match fs::read_dir(path) {
-        Ok(entries) => entries,
-        Err(error) => {
-            warnings.push(format!("Cannot list {}: {error}", path.display()));
-            return directories;
-        }
-    };
-
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                warnings.push(format!("Cannot read entry in {}: {error}", path.display()));
-                continue;
-            }
-        };
-        if entry.file_name().as_encoded_bytes().starts_with(b".") {
-            continue;
-        }
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() => directories.push(entry.path()),
-            Ok(_) => {}
-            Err(error) => warnings.push(format!(
-                "Cannot inspect {}: {error}",
-                entry.path().display()
-            )),
-        }
-    }
-    directories
-}
-
-fn scan_trace(path: &Path, date: &str, name: &str) -> TaskSummary {
+fn scan_trace(path: &Path, date: &str, name: &str) -> ScannedTrace {
     let mut task = TaskSummary {
         id: format!("trace:{date}/{name}"),
         title: name.to_owned(),
@@ -99,10 +63,11 @@ fn scan_trace(path: &Path, date: &str, name: &str) -> TaskSummary {
         warnings: Vec::new(),
     };
 
+    let mut original_status = String::new();
     let readme = path.join("README.md");
     match fs::symlink_metadata(&readme) {
         Ok(metadata) if metadata.is_file() => match fs::read_to_string(&readme) {
-            Ok(contents) => parse_readme(&contents, &mut task),
+            Ok(contents) => parse_readme(&contents, &mut task, &mut original_status),
             Err(error) => task
                 .warnings
                 .push(format!("Cannot read README.md: {error}")),
@@ -117,10 +82,13 @@ fn scan_trace(path: &Path, date: &str, name: &str) -> TaskSummary {
     let final_usage = directory_usage(&path.join("final"), &mut task.warnings);
     task.final_count = final_usage.file_count;
     task.final_bytes = final_usage.bytes;
-    task
+    ScannedTrace {
+        task,
+        original_status,
+    }
 }
 
-fn parse_readme(contents: &str, task: &mut TaskSummary) {
+fn parse_readme(contents: &str, task: &mut TaskSummary, original_status: &mut String) {
     let mut title_found = false;
     let mut date_found = false;
     let mut status_found = false;
@@ -181,6 +149,7 @@ fn parse_readme(contents: &str, task: &mut TaskSummary) {
             }
             "状态" | "狀態" | "status" | "task status" => {
                 status_found = true;
+                *original_status = value.to_owned();
                 task.status = TaskStatus::parse(value);
                 if value.is_empty() {
                     task.warnings.push("Missing status in README.md".into());
@@ -319,6 +288,7 @@ pub(crate) fn workflow_record_id(reference: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{scan_workspace, Workspace};
 
     #[test]
     fn scans_visible_trace_directories_and_keeps_tasks_with_missing_readme() {
@@ -389,7 +359,8 @@ mod tests {
             task.summary.as_deref(),
             Some("First summary line. Continued.")
         );
-        assert!(task.warnings.is_empty());
+        assert_eq!(task.warnings.len(), 1);
+        assert!(task.warnings[0].contains("Dangling Workflow Record link"));
     }
 
     #[test]

@@ -57,3 +57,46 @@ pub(crate) fn directory_usage(path: &Path, warnings: &mut Vec<String>) -> Direct
     }
     usage
 }
+
+pub(crate) fn visible_directories(path: &Path, warnings: &mut Vec<String>) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return directories,
+        Err(error) if error.kind() == ErrorKind::NotFound => return directories,
+        Err(error) => {
+            warnings.push(format!("Cannot inspect {}: {error}", path.display()));
+            return directories;
+        }
+    }
+    let entries = match fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) => {
+            warnings.push(format!("Cannot list {}: {error}", path.display()));
+            return directories;
+        }
+    };
+
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                warnings.push(format!("Cannot read entry in {}: {error}", path.display()));
+                continue;
+            }
+        };
+        if entry.file_name().as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => directories.push(entry.path()),
+            Ok(_) => {}
+            Err(error) => warnings.push(format!(
+                "Cannot inspect {}: {error}",
+                entry.path().display()
+            )),
+        }
+    }
+    directories.sort_unstable();
+    directories
+}

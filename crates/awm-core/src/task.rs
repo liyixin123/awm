@@ -1,6 +1,7 @@
 use serde::{Serialize, Serializer};
 use std::fmt;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -8,6 +9,29 @@ pub enum TaskSource {
     Trace,
     Workflow,
     Linked,
+}
+
+impl TaskSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Trace => "trace",
+            Self::Workflow => "workflow",
+            Self::Linked => "linked",
+        }
+    }
+}
+
+impl FromStr for TaskSource {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "trace" => Ok(Self::Trace),
+            "workflow" => Ok(Self::Workflow),
+            "linked" => Ok(Self::Linked),
+            _ => Err("expected trace, workflow, or linked"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

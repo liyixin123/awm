@@ -12,8 +12,11 @@ mod workspace;
 pub use workspace::{Workspace, WorkspaceError, WorkspaceOptions};
 
 mod files;
+mod linking;
+mod scan;
 mod task;
 mod trace;
+mod workflow;
 
+pub use scan::scan_workspace;
 pub use task::{ScanResult, TaskSource, TaskStatus, TaskSummary};
-pub use trace::scan_workspace;
