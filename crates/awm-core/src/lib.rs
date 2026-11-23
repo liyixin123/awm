@@ -6,3 +6,14 @@
 //! - 提供统一的筛选、统计与只读清理候选计算，供 awm-cli 与 awm-gui 共同复用
 //!
 //! 详细设计见 `docs/v1-design.md`。
+
+mod workspace;
+
+pub use workspace::{Workspace, WorkspaceError, WorkspaceOptions};
+
+mod files;
+mod task;
+mod trace;
+
+pub use task::{ScanResult, TaskSource, TaskStatus, TaskSummary};
+pub use trace::scan_workspace;

@@ -1,8 +1,127 @@
-//! CLI entrypoint (`awm`) for agents and terminal users.
-//!
-//! 计划子命令：list / show / stats / cleanup-plan（全部支持 --json）。
-//! 详细设计见 `docs/v1-design.md`。
+use awm_core::{scan_workspace, Workspace, WorkspaceError, WorkspaceOptions};
+use clap::{Parser, Subcommand};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::process::ExitCode;
 
-fn main() {
-    println!("awm: V1 骨架已初始化，请先核对 docs/v1-design.md 后开始实现。");
+#[derive(Parser)]
+#[command(version, about = "Inspect an Agent Workspace")]
+struct Cli {
+    /// Repository containing the date-organized tasks directory
+    #[arg(long, global = true)]
+    workspace: Option<PathBuf>,
+    /// Runtime directory containing Workflow Records
+    #[arg(long, global = true)]
+    data_root: Option<PathBuf>,
+    /// Path to workspace.json
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    /// Output machine-readable JSON
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List Tasks in the Workspace
+    List,
+}
+
+#[derive(Serialize)]
+struct Envelope<'a, T> {
+    schema_version: u8,
+    workspace: &'a Workspace,
+    data: Option<T>,
+    warnings: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a WorkspaceError>,
+}
+
+fn print_json<T: Serialize>(envelope: &Envelope<'_, T>) -> ExitCode {
+    match serde_json::to_string_pretty(envelope) {
+        Ok(output) => {
+            println!("{output}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Could not serialize output: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn workspace_error(error: &WorkspaceError, json: bool) -> ExitCode {
+    if json {
+        print_json(&Envelope::<()> {
+            schema_version: 1,
+            workspace: &Workspace::default(),
+            data: None,
+            warnings: &[],
+            error: Some(error),
+        });
+    } else {
+        eprintln!("error: {error}");
+    }
+    ExitCode::FAILURE
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let workspace = match Workspace::discover(&WorkspaceOptions {
+        workspace: cli.workspace,
+        data_root: cli.data_root,
+        config: cli.config,
+    }) {
+        Ok(workspace) => workspace,
+        Err(error) => return workspace_error(&error, cli.json),
+    };
+
+    match cli.command {
+        Command::List => list_tasks(&workspace, cli.json),
+    }
+}
+
+fn list_tasks(workspace: &Workspace, json: bool) -> ExitCode {
+    let scan = scan_workspace(workspace);
+    let mut warnings = workspace.warnings.clone();
+    warnings.extend(scan.warnings);
+    if json {
+        return print_json(&Envelope {
+            schema_version: 1,
+            workspace,
+            data: Some(scan.tasks),
+            warnings: &warnings,
+            error: None,
+        });
+    }
+
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+    if scan.tasks.is_empty() {
+        println!("No Tasks found");
+        return ExitCode::SUCCESS;
+    }
+
+    println!(
+        "{:<10} {:<12} {:>6} {:>9} {:>9} {:>11} {:>4}  ID  TITLE",
+        "DATE", "STATUS", "FILES", "RAW BYTES", "TMP BYTES", "FINAL BYTES", "WARN"
+    );
+    for task in scan.tasks {
+        println!(
+            "{:<10} {:<12} {:>6} {:>9} {:>9} {:>11} {:>4}  {}  {}",
+            task.date,
+            task.status.as_str(),
+            task.final_count,
+            task.raw_bytes,
+            task.tmp_bytes,
+            task.final_bytes,
+            task.warnings.len(),
+            task.id.escape_debug(),
+            task.title.escape_debug(),
+        );
+    }
+    ExitCode::SUCCESS
 }
