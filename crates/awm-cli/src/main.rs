@@ -1,4 +1,7 @@
-use awm_core::{scan_workspace, TaskSource, Workspace, WorkspaceError, WorkspaceOptions};
+use awm_core::{
+    scan_workspace, Month, TaskFilter, TaskSource, TaskStatus, Workspace, WorkspaceError,
+    WorkspaceOptions,
+};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -31,9 +34,32 @@ enum Command {
 
 #[derive(Args)]
 struct ListArgs {
+    /// Show Tasks dated within the specified month
+    #[arg(long, value_name = "YYYY-MM")]
+    month: Option<Month>,
+
     /// Show Tasks of the specified source
     #[arg(long, value_name = "trace|workflow|linked")]
     source: Option<TaskSource>,
+    /// Show Tasks with any of the specified statuses
+    #[arg(long = "status", value_delimiter = ',', value_name = "STATUS", value_parser = parse_status)]
+    statuses: Vec<TaskStatus>,
+    /// Search title, summary, Workflow Type, and Workflow Record ID
+    #[arg(long, value_name = "TEXT")]
+    query: Option<String>,
+    /// Show Tasks with non-empty temporary artifacts
+    #[arg(long)]
+    has_tmp: bool,
+}
+
+fn parse_status(value: &str) -> Result<TaskStatus, &'static str> {
+    let value = value.trim();
+    let status = TaskStatus::parse(value);
+    if status.as_str() == value {
+        Ok(status)
+    } else {
+        Err("expected pending, in_progress, blocked, completed, archived, or unknown")
+    }
 }
 
 #[derive(Serialize)]
@@ -92,9 +118,14 @@ fn main() -> ExitCode {
 
 fn list_tasks(workspace: &Workspace, json: bool, args: ListArgs) -> ExitCode {
     let mut scan = scan_workspace(workspace);
-    if let Some(source) = args.source {
-        scan.tasks.retain(|task| task.source == source);
-    }
+    let filter = TaskFilter {
+        month: args.month,
+        source: args.source,
+        statuses: args.statuses,
+        query: args.query,
+        has_tmp: args.has_tmp,
+    };
+    scan.tasks.retain(|task| filter.matches(task));
     let mut warnings = workspace.warnings.clone();
     warnings.extend(scan.warnings);
     if json {

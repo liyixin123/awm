@@ -12,11 +12,15 @@ mod workspace;
 pub use workspace::{Workspace, WorkspaceError, WorkspaceOptions};
 
 mod files;
+mod filter;
 mod linking;
+mod month;
 mod scan;
 mod task;
 mod trace;
 mod workflow;
 
+pub use filter::TaskFilter;
+pub use month::{InvalidMonth, Month};
 pub use scan::scan_workspace;
 pub use task::{ScanResult, TaskSource, TaskStatus, TaskSummary};

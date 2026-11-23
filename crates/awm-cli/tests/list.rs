@@ -334,3 +334,130 @@ fn list_filters_all_sources_in_json_and_table_formats() {
         assert_eq!(envelope["data"][0]["source"], source);
     }
 }
+
+#[test]
+fn list_rejects_invalid_months_with_a_clear_error() {
+    let fixture = fixture();
+    for value in ["2026-00", "2026-13", "2026-1", "2026-10-01", "202A-10"] {
+        let output = awm(fixture.path())
+            .args(["list", "--month", value])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{value}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("--month"), "{error}");
+        assert!(error.contains("expected YYYY-MM"), "{error}");
+    }
+}
+
+#[test]
+fn list_composes_all_filters_in_json_and_the_human_readable_table() {
+    let fixture = fixture();
+    let cwd = fixture.path().join("cwd");
+    let data = fixture.path().join("data");
+    fs::create_dir(cwd.join("workflows")).unwrap();
+
+    let matching = "TASK-20261008-120000-000000000001";
+    let unfamiliar_status = "TASK-20261002-120000-000000000002";
+    for (id, date, status, workflow, scratch_contents) in [
+        (matching, "2026-10-08", "pending", "metric", "scratch"),
+        (
+            unfamiliar_status,
+            "2026-10-02",
+            "unrecognized",
+            "metric",
+            "scratch",
+        ),
+        (
+            "TASK-20261004-120000-000000000003",
+            "2026-10-04",
+            "completed",
+            "metric",
+            "scratch",
+        ),
+        (
+            "TASK-20260904-120000-000000000004",
+            "2026-09-04",
+            "pending",
+            "metric",
+            "scratch",
+        ),
+        (
+            "TASK-20261004-120000-000000000005",
+            "2026-10-04",
+            "pending",
+            "other",
+            "scratch",
+        ),
+        (
+            "TASK-20261004-120000-000000000006",
+            "2026-10-04",
+            "pending",
+            "metric",
+            "",
+        ),
+    ] {
+        let path = data.join("tasks/2026").join(id);
+        let scratch = path.join("runs/demo/scratch");
+        fs::create_dir_all(&scratch).unwrap();
+        fs::write(scratch.join("output.txt"), scratch_contents).unwrap();
+        fs::write(
+            path.join("task.json"),
+            serde_json::json!({
+                "id": id, "title": "Workflow Record", "status": status, "workflow": workflow,
+                "created_at": format!("{date}T12:00:00Z")
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    let trace = cwd.join("tasks/2026-10-04/metric");
+    fs::create_dir_all(trace.join("tmp")).unwrap();
+    fs::write(trace.join("tmp/draft.txt"), "scratch").unwrap();
+    fs::write(
+        trace.join("README.md"),
+        "# Trace with metric details\n- **Date**: 2026-10-04\n- **Status**: Pending\n",
+    )
+    .unwrap();
+
+    let mut command = awm(fixture.path());
+    command
+        .args([
+            "list",
+            "--month",
+            "2026-10",
+            "--source",
+            "workflow",
+            "--status",
+            "pending,unknown",
+            "--query",
+            "MeTrIc",
+            "--has-tmp",
+            "--data-root",
+        ])
+        .arg(&data);
+    let table = command.output().unwrap();
+    assert!(
+        table.status.success(),
+        "{}",
+        String::from_utf8_lossy(&table.stderr)
+    );
+    let table = String::from_utf8(table.stdout).unwrap();
+    let rows: Vec<_> = table.lines().skip(1).collect();
+    assert_eq!(rows.len(), 2, "{table}");
+    assert!(rows[0].contains(matching), "{table}");
+    assert!(rows[1].contains(unfamiliar_status), "{table}");
+
+    let output = command.arg("--json").output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let tasks = envelope["data"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0]["id"], matching);
+    assert_eq!(tasks[1]["id"], unfamiliar_status);
+}
