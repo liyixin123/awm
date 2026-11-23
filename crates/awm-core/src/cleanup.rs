@@ -73,31 +73,54 @@ pub fn cleanup_plan(workspace: &Workspace, options: &CleanupOptions) -> CleanupP
             plan.add_directory(&data_root.join(name), None, options.min_bytes);
         }
     }
-    for task in scan.tasks {
-        let safety = CleanupSafety::for_task(&task.status);
-        if (!options.include_risky && safety == CleanupSafety::ReviewRequired)
-            || options
-                .month
-                .is_some_and(|month| !month.matches(&task.date))
-        {
-            continue;
-        }
-        if let Some(path) = &task.trace_dir {
-            plan.add_directory(&path.join("tmp"), Some(&task), options.min_bytes);
-        }
-        if let Some(path) = &task.workflow_dir {
-            for run in visible_directories(&path.join("runs"), &mut plan.warnings) {
-                if run.file_name().is_some_and(allowed_name) {
-                    plan.add_directory(&run.join("scratch"), Some(&task), options.min_bytes);
-                }
-            }
-        }
-    }
-    plan.candidates.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    plan.add_tasks(&scan.tasks, options);
+    plan.sort_candidates();
+    plan
+}
+
+/// Calculate cleanup candidates for already-scanned Tasks without revisiting the Workspace roots.
+pub fn task_cleanup_plan<'a>(
+    tasks: impl IntoIterator<Item = &'a TaskSummary>,
+    options: &CleanupOptions,
+) -> CleanupPlan {
+    let mut plan = CleanupPlan::default();
+    plan.add_tasks(tasks, options);
+    plan.sort_candidates();
     plan
 }
 
 impl CleanupPlan {
+    fn add_tasks<'a>(
+        &mut self,
+        tasks: impl IntoIterator<Item = &'a TaskSummary>,
+        options: &CleanupOptions,
+    ) {
+        for task in tasks {
+            let safety = CleanupSafety::for_task(&task.status);
+            if (!options.include_risky && safety == CleanupSafety::ReviewRequired)
+                || options
+                    .month
+                    .is_some_and(|month| !month.matches(&task.date))
+            {
+                continue;
+            }
+            if let Some(path) = &task.trace_dir {
+                self.add_directory(&path.join("tmp"), Some(task), options.min_bytes);
+            }
+            if let Some(path) = &task.workflow_dir {
+                for run in visible_directories(&path.join("runs"), &mut self.warnings) {
+                    if run.file_name().is_some_and(allowed_name) {
+                        self.add_directory(&run.join("scratch"), Some(task), options.min_bytes);
+                    }
+                }
+            }
+        }
+    }
+
+    fn sort_candidates(&mut self) {
+        self.candidates.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    }
+
     fn add_directory(&mut self, root: &Path, task: Option<&TaskSummary>, min_bytes: u64) {
         let safety_level = task.map_or(CleanupSafety::Safe, |task| {
             CleanupSafety::for_task(&task.status)
