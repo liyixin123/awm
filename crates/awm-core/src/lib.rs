@@ -6,3 +6,40 @@
 //! - 提供统一的筛选、统计与只读清理候选计算，供 awm-cli 与 awm-gui 共同复用
 //!
 //! 详细设计见 `docs/v1-design.md`。
+
+mod workspace;
+
+pub use workspace::{Workspace, WorkspaceError, WorkspaceOptions};
+
+mod cleanup;
+mod detail;
+mod files;
+mod filter;
+mod inventory;
+mod linking;
+mod month;
+mod scan;
+mod scratch;
+mod task;
+mod timestamp;
+mod trace;
+mod workflow;
+
+pub use cleanup::{
+    cleanup_plan, task_cleanup_plan, CleanupCandidate, CleanupOptions, CleanupPlan, CleanupSafety,
+};
+pub use detail::{
+    bounded_workflow_context, resolve_task, task_context, task_overview_file, TaskContext,
+    TaskResolveError,
+};
+pub use filter::TaskFilter;
+pub use inventory::{task_inventory, ArtifactFile, FileOrigin, TaskInventory};
+pub use month::{InvalidMonth, Month};
+pub use scan::scan_workspace;
+pub use task::{ScanResult, TaskSource, TaskStatus, TaskSummary};
+
+mod stats;
+pub use stats::{
+    workspace_stats, GlobalScratch, StatsResult, TaskBytes, TaskSourceCounts, TaskStatusCounts,
+    WorkspaceStats,
+};

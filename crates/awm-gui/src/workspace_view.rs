@@ -1,0 +1,669 @@
+use std::{collections::HashMap, ops::Range};
+
+use awm_core::{
+    scan_workspace, task_cleanup_plan, CleanupOptions, ScanResult, TaskFilter, TaskSource,
+    TaskStatus, TaskSummary, Workspace, WorkspaceError, WorkspaceOptions,
+};
+use chrono::Local;
+use gpui::{
+    actions, div, prelude::FluentBuilder as _, px, uniform_list, AnyElement, App, AppContext as _,
+    Context, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Pixels, Render, Role, ScrollStrategy, StatefulInteractiveElement as _,
+    Styled as _, Subscription, UniformListScrollHandle, Window,
+};
+use gpui_component::{
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu as _, PopupMenuItem},
+    resizable::{h_resizable, resizable_panel},
+    tooltip::Tooltip,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
+};
+
+use crate::{detail_view::DetailView, shell::Shell};
+
+#[cfg(test)]
+mod tests;
+
+actions!(awm, [RefreshWorkspace]);
+
+struct WorkspaceSnapshot {
+    workspace: Workspace,
+    scan: ScanResult,
+    reclaimable_by_task: HashMap<String, u64>,
+}
+
+pub struct WorkspaceView {
+    shell: Shell,
+    detail: Entity<DetailView>,
+    workspace: Option<Workspace>,
+    load_error: Option<String>,
+    loading: bool,
+    refresh_queued: bool,
+    manual_refresh: bool,
+    refresh_on_activation: bool,
+    focus: FocusHandle,
+    search: Entity<InputState>,
+    scroll: UniformListScrollHandle,
+    _subscriptions: [Subscription; 2],
+}
+
+impl WorkspaceView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let current_month = Local::now()
+            .format("%Y-%m")
+            .to_string()
+            .parse()
+            .expect("local calendar month is valid");
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search Tasks"));
+        let search_change = cx.subscribe(&search, |view: &mut Self, search, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = search.read(cx).value();
+                let query = value.trim();
+                view.update_filter(
+                    |filter| {
+                        filter.query = (!query.is_empty()).then(|| query.to_string());
+                    },
+                    cx,
+                );
+            }
+        });
+        let activation = cx.observe_window_activation(window, |view, window, cx| {
+            if !window.is_window_active() {
+                view.refresh_on_activation = true;
+            } else if std::mem::take(&mut view.refresh_on_activation) {
+                view.refresh(false, cx);
+            }
+        });
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut view = Self {
+            shell: Shell::new(current_month),
+            detail: cx.new(|_| DetailView::default()),
+            workspace: None,
+            load_error: None,
+            loading: false,
+            refresh_queued: false,
+            manual_refresh: false,
+            refresh_on_activation: false,
+            focus,
+            search,
+            scroll: UniformListScrollHandle::new(),
+            _subscriptions: [search_change, activation],
+        };
+        view.refresh(false, cx);
+        view
+    }
+
+    fn refresh(&mut self, manual: bool, cx: &mut Context<Self>) {
+        self.manual_refresh |= manual;
+        cx.notify();
+        if self.loading {
+            self.refresh_queued = true;
+            return;
+        }
+
+        self.loading = true;
+        let scan = cx
+            .background_executor()
+            .spawn(async { load_workspace(&WorkspaceOptions::default()) });
+        cx.spawn(async move |view, cx| {
+            let result = scan.await;
+            let _ = view.update(cx, |view, cx| {
+                view.loading = false;
+                if std::mem::take(&mut view.refresh_queued) {
+                    view.refresh(false, cx);
+                    return;
+                }
+                match result {
+                    Ok(snapshot) => {
+                        view.workspace = Some(snapshot.workspace);
+                        view.shell
+                            .replace_scan(snapshot.scan, snapshot.reclaimable_by_task);
+                        view.update_detail(true, cx);
+                        view.load_error = None;
+                    }
+                    Err(error) => view.load_error = Some(error.to_string()),
+                }
+                view.manual_refresh = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn update_filter(&mut self, update: impl FnOnce(&mut TaskFilter), cx: &mut Context<Self>) {
+        self.shell.update_filter(update);
+        self.update_detail(false, cx);
+        if self.shell.task_count() > 0 {
+            self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+        }
+        cx.notify();
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        let theme = cx.theme();
+        let stats = format!(
+            "{} {} · {} reclaimable",
+            self.shell.task_count(),
+            if self.shell.task_count() == 1 {
+                "Task"
+            } else {
+                "Tasks"
+            },
+            format_bytes(self.shell.reclaimable_bytes()),
+        );
+        let badge = Button::new("has-tmp")
+            .small()
+            .label(stats)
+            .tooltip(if self.shell.filter().has_tmp {
+                "Show Tasks with and without temporary artifacts"
+            } else {
+                "Show only Tasks with temporary artifacts"
+            })
+            .when(self.shell.filter().has_tmp, |badge| badge.primary())
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.update_filter(|filter| filter.has_tmp = !filter.has_tmp, cx);
+            }));
+        h_flex()
+            .w_full()
+            .flex_none()
+            .flex_wrap()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .child(self.month_menu(cx))
+            .child(self.status_menu(cx))
+            .child(self.source_menu(cx))
+            .child(
+                div().flex_1().min_w(px(100.)).pr_2().child(
+                    Input::new(&self.search)
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search)),
+                ),
+            )
+            .child(badge)
+            .child(
+                Button::new("refresh")
+                    .small()
+                    .ghost()
+                    .disabled(self.manual_refresh)
+                    .icon(IconName::RefreshCw)
+                    .label(if self.manual_refresh {
+                        "Refreshing…"
+                    } else {
+                        "Refresh"
+                    })
+                    .tooltip(if cfg!(target_os = "macos") {
+                        "Refresh (⌘R)"
+                    } else {
+                        "Refresh (Ctrl+R)"
+                    })
+                    .on_click(cx.listener(|view, _, _, cx| view.refresh(true, cx))),
+            )
+    }
+
+    fn month_menu(&self, cx: &Context<Self>) -> impl gpui::IntoElement {
+        let selected = self.shell.filter().month;
+        let options = self.shell.months().to_vec();
+        let view = cx.weak_entity();
+        dropdown(
+            "month-filter",
+            selected.map_or_else(|| "All months".into(), |month| month.to_string()),
+        )
+        .dropdown_menu(move |mut menu, _, _| {
+            for (month, label) in std::iter::once((None, "All months".into())).chain(
+                options
+                    .iter()
+                    .map(|month| (Some(*month), month.to_string())),
+            ) {
+                let view = view.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label)
+                        .checked(selected == month)
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                view.update_filter(|filter| filter.month = month, cx)
+                            });
+                        }),
+                );
+            }
+            menu
+        })
+    }
+
+    fn status_menu(&self, cx: &Context<Self>) -> impl gpui::IntoElement {
+        use TaskStatus::*;
+        let statuses = [
+            Pending,
+            InProgress,
+            Blocked,
+            Completed,
+            Archived,
+            Unknown(String::new()),
+        ];
+        let selected = self.shell.filter().statuses.clone();
+        let label = match selected.as_slice() {
+            [] => "All statuses".into(),
+            [status] => status_label(status).into(),
+            _ => format!("{} statuses", selected.len()),
+        };
+        let view = cx.weak_entity();
+        dropdown("status-filter", label).dropdown_menu(move |mut menu, _, _| {
+            for status in std::iter::once(None).chain(statuses.iter().cloned().map(Some)) {
+                let label = status.as_ref().map_or("All statuses", status_label);
+                let checked = status
+                    .as_ref()
+                    .map_or_else(|| selected.is_empty(), |status| selected.contains(status));
+                let view = view.clone();
+                menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
+                    move |_, _, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            view.update_filter(
+                                |filter| {
+                                    if let Some(status) = &status {
+                                        if filter.statuses.contains(status) {
+                                            filter.statuses.retain(|selected| selected != status);
+                                        } else {
+                                            filter.statuses.push(status.clone());
+                                        }
+                                    } else {
+                                        filter.statuses.clear();
+                                    }
+                                },
+                                cx,
+                            )
+                        });
+                    },
+                ));
+            }
+            menu
+        })
+    }
+
+    fn source_menu(&self, cx: &Context<Self>) -> impl gpui::IntoElement {
+        let selected = self.shell.filter().source;
+        let view = cx.weak_entity();
+        dropdown(
+            "source-filter",
+            selected.map_or("All sources", source_label),
+        )
+        .dropdown_menu(move |mut menu, _, _| {
+            for source in [
+                None,
+                Some(TaskSource::Trace),
+                Some(TaskSource::Workflow),
+                Some(TaskSource::Linked),
+            ] {
+                let view = view.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(source.map_or("All sources", source_label))
+                        .checked(selected == source)
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                view.update_filter(|filter| filter.source = source, cx)
+                            });
+                        }),
+                );
+            }
+            menu
+        })
+    }
+
+    fn task_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let content = if self.shell.task_count() > 0 {
+            uniform_list(
+                "task-list",
+                self.shell.task_count(),
+                cx.processor(|view, range: Range<usize>, _, cx| {
+                    range
+                        .filter_map(|index| view.shell.visible_task(index))
+                        .map(|task| view.task_row(task, cx))
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.scroll)
+            .size_full()
+            .into_any_element()
+        } else {
+            self.empty_list(cx)
+        };
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(cx.theme().sidebar)
+            .child(content)
+            .into_any_element()
+    }
+
+    fn empty_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let title = if self.workspace.is_none() && self.load_error.is_some() {
+            "Workspace unavailable"
+        } else if self.workspace.is_none() && self.loading {
+            "Loading Tasks…"
+        } else if self.shell.offer_all_tasks() {
+            "No Tasks this month"
+        } else if self.shell.has_tasks() {
+            "No Tasks match your filters"
+        } else {
+            "No Tasks in the Workspace"
+        };
+        v_flex()
+            .size_full()
+            .justify_center()
+            .items_center()
+            .px_4()
+            .gap_3()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(title)
+            .when(self.workspace.is_some() && !self.shell.has_tasks(), |content| {
+                content.child(
+                    div().text_center().child(
+                        "Tasks appear here when the Trace Root contains Traces or the Data Root contains Workflow Records.",
+                    ),
+                )
+            })
+            .when(self.shell.offer_all_tasks(), |content| {
+                content.child(
+                    Button::new("switch-to-all-tasks")
+                        .small()
+                        .primary()
+                        .label("Switch to All Tasks")
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.update_filter(|filter| filter.month = None, cx)
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn task_row(&self, task: &TaskSummary, cx: &Context<Self>) -> AnyElement {
+        let id = task.id.clone();
+        let theme = cx.theme();
+        let active = self
+            .shell
+            .selected()
+            .is_some_and(|selected| selected.id == task.id);
+        let warning = task.warnings.join("\n");
+        let row_id = gpui::SharedString::from(format!("task:{}", task.id));
+        v_flex()
+            .id(row_id.clone())
+            .role(Role::Button)
+            .accessibility_id(row_id)
+            .aria_label(task.title.clone())
+            .h(px(65.))
+            .w_full()
+            .justify_center()
+            .gap_1()
+            .px_4()
+            .border_b_1()
+            .border_l_2()
+            .border_color(if active {
+                theme.list_active_border
+            } else {
+                theme.border
+            })
+            .cursor_pointer()
+            .when(active, |row| row.bg(theme.list_active))
+            .when(!active, |row| row.hover(|style| style.bg(theme.list_hover)))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.shell.select(&id);
+                view.update_detail(false, cx);
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("task-status")
+                            .size(px(8.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(status_color(&task.status, cx))
+                            .tooltip({
+                                let label = status_label(&task.status);
+                                move |window, cx| Tooltip::new(label).build(window, cx)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(task.title.clone()),
+                    )
+                    .when(!task.warnings.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .id("task-warning")
+                                .flex_none()
+                                .text_color(theme.warning)
+                                .child(Icon::new(IconName::TriangleAlert).small())
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(warning.clone()).build(window, cx)
+                                }),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .pl(px(16.))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .whitespace_nowrap()
+                    .child(task.date.clone())
+                    .child(chip(
+                        source_label(task.source),
+                        theme.accent,
+                        theme.accent_foreground,
+                    ))
+                    .child(format!("{} final", task.final_count))
+                    .when(task.tmp_bytes > 0, |row| {
+                        row.child(chip(
+                            format!("{} tmp", format_bytes(task.tmp_bytes)),
+                            theme.secondary,
+                            theme.secondary_foreground,
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn update_detail(&self, refresh: bool, cx: &mut Context<Self>) {
+        if let Some(task) = self.shell.selected() {
+            self.detail
+                .update(cx, |view, cx| view.set_task(task, refresh, cx));
+        } else if refresh {
+            self.detail
+                .update(cx, |view, _| *view = DetailView::default());
+        }
+    }
+
+    fn detail_pane(&self, cx: &Context<Self>) -> AnyElement {
+        if self.shell.selected().is_some() {
+            self.detail.clone().into_any_element()
+        } else {
+            v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Select a Task to view its details")
+                .into_any_element()
+        }
+    }
+
+    fn status_notice(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let warnings = self.shell.warnings();
+        let (message, tooltip) = if let Some(error) = &self.load_error {
+            (error.clone(), error.clone())
+        } else if !warnings.is_empty() {
+            (
+                format!(
+                    "{} Workspace {}",
+                    warnings.len(),
+                    if warnings.len() == 1 {
+                        "warning"
+                    } else {
+                        "warnings"
+                    }
+                ),
+                warnings.join("\n"),
+            )
+        } else {
+            return None;
+        };
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .id("workspace-notice")
+                .flex_none()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .bg(theme.warning.opacity(0.15))
+                .text_sm()
+                .child(
+                    Icon::new(IconName::TriangleAlert)
+                        .small()
+                        .text_color(theme.warning),
+                )
+                .child(div().text_ellipsis().child(message))
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .into_any_element(),
+        )
+    }
+}
+
+impl Render for WorkspaceView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|view, _: &RefreshWorkspace, _, cx| view.refresh(true, cx)))
+            .child(self.toolbar(cx))
+            .children(self.status_notice(cx))
+            .child(
+                div().flex_1().min_h_0().w_full().overflow_hidden().child(
+                    h_resizable("workspace-split")
+                        .child(
+                            resizable_panel()
+                                .size(px(368.))
+                                .size_range(px(320.)..Pixels::MAX)
+                                .fixed()
+                                .child(self.task_list(cx)),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size_range(px(320.)..Pixels::MAX)
+                                .child(self.detail_pane(cx)),
+                        ),
+                ),
+            )
+    }
+}
+
+fn load_workspace(options: &WorkspaceOptions) -> Result<WorkspaceSnapshot, WorkspaceError> {
+    let workspace = Workspace::discover(options)?;
+    let mut scan = scan_workspace(&workspace);
+    let cleanup = task_cleanup_plan(
+        scan.tasks.iter().filter(|task| task.tmp_bytes > 0),
+        &CleanupOptions::default(),
+    );
+    let mut reclaimable_by_task = HashMap::new();
+    for candidate in cleanup.candidates {
+        if let Some(id) = candidate.task_id {
+            let bytes = reclaimable_by_task.entry(id).or_insert(0u64);
+            *bytes = bytes.saturating_add(candidate.bytes);
+        }
+    }
+    scan.warnings.extend(workspace.warnings.iter().cloned());
+    scan.warnings.extend(cleanup.warnings);
+    scan.warnings.sort();
+    scan.warnings.dedup();
+    Ok(WorkspaceSnapshot {
+        workspace,
+        scan,
+        reclaimable_by_task,
+    })
+}
+
+fn dropdown(id: &'static str, label: impl Into<gpui::SharedString>) -> Button {
+    Button::new(id)
+        .small()
+        .label(label)
+        .child(Icon::new(IconName::ChevronDown).small())
+}
+
+pub(crate) fn status_label(status: &TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Pending => "Pending",
+        TaskStatus::InProgress => "In progress",
+        TaskStatus::Blocked => "Blocked",
+        TaskStatus::Completed => "Completed",
+        TaskStatus::Archived => "Archived",
+        TaskStatus::Unknown(_) => "Unknown",
+    }
+}
+
+pub(crate) fn status_color(status: &TaskStatus, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match status {
+        TaskStatus::Pending => theme.warning,
+        TaskStatus::InProgress => theme.info,
+        TaskStatus::Blocked => theme.danger,
+        TaskStatus::Completed => theme.success,
+        TaskStatus::Archived => theme.muted_foreground,
+        TaskStatus::Unknown(_) => theme.border,
+    }
+}
+
+pub(crate) fn source_label(source: TaskSource) -> &'static str {
+    match source {
+        TaskSource::Trace => "Trace",
+        TaskSource::Workflow => "Workflow",
+        TaskSource::Linked => "Linked",
+    }
+}
+
+pub(crate) fn format_bytes(bytes: u64) -> String {
+    let mut size = bytes as f64;
+    let mut units = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"].into_iter();
+    let mut unit = "B";
+    while size >= 1024. {
+        unit = units.next().expect("u64 fits in EiB");
+        size /= 1024.;
+    }
+    if unit == "B" {
+        format!("{bytes} B")
+    } else {
+        format!("{size:.1} {unit}")
+    }
+}
+
+pub(crate) fn chip(
+    label: impl Into<gpui::SharedString>,
+    background: Hsla,
+    foreground: Hsla,
+) -> gpui::Div {
+    div()
+        .px_2()
+        .rounded_full()
+        .bg(background)
+        .text_color(foreground)
+        .child(label.into())
+}
