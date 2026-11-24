@@ -6,7 +6,8 @@ use awm_core::{
 };
 use gpui::{
     div, prelude::FluentBuilder as _, ClipboardItem, Context, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, Window,
+    IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, Window,
 };
 use gpui_component::{
     button::Button,
@@ -209,6 +210,11 @@ impl DetailView {
             .gap_2()
             .child(
                 div()
+                    .id("task-detail-title")
+                    .role(Role::Heading)
+                    .aria_level(1)
+                    .accessibility_id("task-detail-title")
+                    .aria_label(task.title.clone())
                     .text_2xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(task.title.clone()),

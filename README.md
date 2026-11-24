@@ -34,12 +34,16 @@ awm/
 | `just build` / `just build-release` | 构建整个 workspace 的调试版 / 发布版 |
 | `just check` / `just lint` | 检查所有 Cargo target / 运行 Clippy |
 | `just test` / `just test-core-cli` | 运行全部测试 / 只测试 Core 和 CLI |
+| `just test-gui` | 运行 GUI 逻辑测试，无需启动桌面应用 |
+| `just test-gui-e2e` | 在 macOS 上启动桌面应用并验证任务列表和详情 |
 | `just fmt` / `just fmt-check` | 格式化 / 检查格式 |
 | `just verify` | 依次检查格式、运行 Clippy 和全部测试 |
 | `just cli-help` / `just run-gui` | 查看 CLI 帮助 / 启动桌面应用 |
 | `just clean` | 清理 Cargo 构建产物 |
 
 涉及 GUI 的命令需要当前平台的 GPUI 系统依赖，启动桌面应用还需要图形会话。只开发 Core 或 CLI 时可直接运行 `just test-core-cli`。要用 CLI 查看任务列表的 JSON 输出，运行 `cargo run --locked -p awm-cli -- list --json`。
+
+运行 `just test-gui-e2e` 需要登录 macOS 桌面、安装含 Swift 的 Xcode Command Line Tools，并在「系统设置 → 隐私与安全性 → 辅助功能」授权运行测试的终端。测试会创建临时工作区，启动独立的 AWM 进程，通过系统辅助功能找到并按下任务行，再核对详情标题。测试结束后会关闭该进程，临时工作区会随测试清理。
 
 ### 配置 GUI 的工作区
 

@@ -8,7 +8,7 @@ use chrono::Local;
 use gpui::{
     actions, div, prelude::FluentBuilder as _, px, uniform_list, AnyElement, App, AppContext as _,
     Context, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, Render, ScrollStrategy, StatefulInteractiveElement as _,
+    ParentElement as _, Pixels, Render, Role, ScrollStrategy, StatefulInteractiveElement as _,
     Styled as _, Subscription, UniformListScrollHandle, Window,
 };
 use gpui_component::{
@@ -22,6 +22,9 @@ use gpui_component::{
 };
 
 use crate::{detail_view::DetailView, shell::Shell};
+
+#[cfg(test)]
+mod tests;
 
 actions!(awm, [RefreshWorkspace]);
 
@@ -102,7 +105,9 @@ impl WorkspaceView {
         }
 
         self.loading = true;
-        let scan = cx.background_executor().spawn(async { load_workspace() });
+        let scan = cx
+            .background_executor()
+            .spawn(async { load_workspace(&WorkspaceOptions::default()) });
         cx.spawn(async move |view, cx| {
             let result = scan.await;
             let _ = view.update(cx, |view, cx| {
@@ -387,8 +392,12 @@ impl WorkspaceView {
             .selected()
             .is_some_and(|selected| selected.id == task.id);
         let warning = task.warnings.join("\n");
+        let row_id = gpui::SharedString::from(format!("task:{}", task.id));
         v_flex()
-            .id(gpui::SharedString::from(format!("task:{}", task.id)))
+            .id(row_id.clone())
+            .role(Role::Button)
+            .accessibility_id(row_id)
+            .aria_label(task.title.clone())
             .h(px(65.))
             .w_full()
             .justify_center()
@@ -568,8 +577,8 @@ impl Render for WorkspaceView {
     }
 }
 
-fn load_workspace() -> Result<WorkspaceSnapshot, WorkspaceError> {
-    let workspace = Workspace::discover(&WorkspaceOptions::default())?;
+fn load_workspace(options: &WorkspaceOptions) -> Result<WorkspaceSnapshot, WorkspaceError> {
+    let workspace = Workspace::discover(options)?;
     let mut scan = scan_workspace(&workspace);
     let cleanup = task_cleanup_plan(
         scan.tasks.iter().filter(|task| task.tmp_bytes > 0),

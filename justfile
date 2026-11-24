@@ -24,6 +24,15 @@ test:
 test-core-cli:
     cargo test --package awm-core --package awm-cli --locked
 
+# Test GUI logic without launching the desktop app.
+test-gui:
+    cargo test --package awm-gui --bin awm-gui --locked
+
+# Launch and exercise the desktop app on macOS.
+[macos]
+test-gui-e2e:
+    cargo test --package awm-gui --test gui_e2e --locked -- --ignored
+
 # Format Rust code throughout the workspace.
 fmt:
     cargo fmt --all
