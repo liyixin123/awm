@@ -144,7 +144,7 @@ impl Shell {
 
     pub fn offer_all_tasks(&self) -> bool {
         self.filter.month == Some(self.current_month)
-            && self.scan.is_some()
+            && self.has_tasks()
             && !self.current_month_has_tasks
     }
 }
@@ -153,6 +153,21 @@ impl Shell {
 mod tests {
     use super::*;
     use awm_core::{TaskSource, TaskStatus};
+
+    #[test]
+    fn empty_workspace_does_not_offer_all_tasks() {
+        let mut shell = Shell::new("2026-11".parse().unwrap());
+        shell.replace_scan(
+            ScanResult {
+                tasks: Vec::new(),
+                warnings: Vec::new(),
+            },
+            HashMap::new(),
+        );
+
+        assert_eq!(shell.task_count(), 0);
+        assert!(!shell.offer_all_tasks());
+    }
 
     #[test]
     fn empty_current_month_can_switch_to_older_tasks() {

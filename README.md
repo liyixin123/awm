@@ -41,6 +41,16 @@ awm/
 
 涉及 GUI 的命令需要当前平台的 GPUI 系统依赖，启动桌面应用还需要图形会话。只开发 Core 或 CLI 时可直接运行 `just test-core-cli`。要用 CLI 查看任务列表的 JSON 输出，运行 `cargo run --locked -p awm-cli -- list --json`。
 
+### 配置 GUI 的工作区
+
+从 AWM 仓库运行 `just run-gui` 时，可以用 `AGENT_WORKSPACE_REPO` 指定实际的 `agent-workspace` 仓库，或在 macOS、Linux 的 `~/.config/awm/config.toml`（Windows 为 `%APPDATA%\awm\config.toml`）中写入该仓库的绝对路径：
+
+```toml
+workspace = '/path/to/agent-workspace'
+```
+
+GUI 扫描仓库中的 `tasks/YYYY-MM-DD/<任务名>/` 和 Data Root 中的 `tasks/<年>/<任务 ID>/task.json`，默认显示当前月。若只有其他月份有记录，可选择 **All Tasks**。历史 `output/` 文件不在 V1 的扫描范围内。Data Root 的平台默认路径和覆盖方式见 [V1 数据源与路径定位](./docs/v1-design.md#2-数据源与路径定位)。
+
 ## 演进路线
 
 ### V1：只读查看、状态预览、报告预览与清理计划（最小可用）

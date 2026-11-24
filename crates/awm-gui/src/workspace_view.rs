@@ -358,6 +358,13 @@ impl WorkspaceView {
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child(title)
+            .when(self.workspace.is_some() && !self.shell.has_tasks(), |content| {
+                content.child(
+                    div().text_center().child(
+                        "Tasks appear here when the Trace Root contains Traces or the Data Root contains Workflow Records.",
+                    ),
+                )
+            })
             .when(self.shell.offer_all_tasks(), |content| {
                 content.child(
                     Button::new("switch-to-all-tasks")
