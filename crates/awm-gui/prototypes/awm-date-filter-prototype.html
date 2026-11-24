@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AWM · 日期筛选原型</title>
+<style>
+  :root { font: 14px/1.5 system-ui, sans-serif; color: #232832; background: #eef0f3; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px 24px; }
+  .window { max-width: 1180px; margin: auto; background: white; border: 1px solid #d7dce4; border-radius: 11px; overflow: hidden; box-shadow: 0 6px 24px #1e25300b; }
+  header, .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 16px; border-bottom: 1px solid #e2e6eb; }
+  header { background: #f5f6f8; justify-content: space-between; font-weight: 600; }
+  small, .muted { color: #576473; }
+  button, select, input { font: inherit; color: inherit; background: white; border: 1px solid #d8dee7; border-radius: 6px; min-height: 32px; padding: 4px 9px; }
+  button, select, summary { cursor: pointer; }
+  button:hover, summary:hover { background: #eef3f9; }
+  :focus-visible { outline: 2px solid #3466ad; outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  .toolbar .search { flex: 1; min-width: 135px; }
+  details { position: relative; }
+  summary { list-style: none; background: white; border: 1px solid #d8dee7; border-radius: 6px; padding: 5px 9px; }
+  summary::-webkit-details-marker { display: none; }
+  .popover { position: absolute; left: 0; top: calc(100% + 6px); z-index: 1; width: min(330px, 86vw); border: 1px solid #d8dee7; border-radius: 8px; background: white; box-shadow: 0 6px 22px #26344c20; padding: 12px; display: grid; gap: 10px; }
+  .popover fieldset { border: 0; padding: 0; margin: 0; display: flex; gap: 12px; }
+  .popover fieldset input { min-height: 0; margin: 0 4px 0 0; vertical-align: middle; }
+  .panes { display: grid; grid-template-columns: minmax(230px, 368px) 1fr; min-height: 420px; }
+  #tasks { border-right: 1px solid #e2e6eb; background: #f7f8fa; }
+  .task { width: 100%; text-align: left; display: grid; gap: 4px; min-height: 65px; border: 0; border-bottom: 1px solid #e2e6eb; border-left: 2px solid transparent; border-radius: 0; background: transparent; padding: 8px 14px; }
+  .task[aria-pressed=true] { border-left-color: #3972bb; background: #e7effa; }
+  .task-title { font-weight: 600; }
+  .dot { display: inline-block; vertical-align: 1px; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; background: #778295; }
+  .dot.Completed { background: #238458; }
+  .dot.In { background: #386cc0; }
+  .dot.Blocked { background: #bf4b55; }
+  .task small { padding-left: 16px; }
+  #detail { padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  .empty { padding: 14px 16px; }
+  .calendar-head { display: flex; justify-content: space-between; align-items: center; }
+  .calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; gap: 2px; }
+  .calendar-grid small { padding: 4px 0; }
+  .calendar-grid button { padding: 0; border-color: transparent; }
+  .calendar-grid button[aria-pressed=true] { background: #e7effa; color: #1e4e8d; }
+  .calendar-grid button.endpoint { background: #3466ad; color: white; }
+  .calendar-grid button[aria-current=date] { border-color: #8eabd2; }
+  #range-hint { margin: 0; }
+  @media (max-width: 580px) {
+    body { padding: 10px 8px; }
+    .panes { grid-template-columns: 1fr; min-height: 0; }
+    #tasks { border-right: none; }
+    #detail { padding: 16px; }
+  }
+</style>
+</head>
+<body>
+<main class="window">
+  <header><span>Agent Workspace Manager</span><small>交互原型 · 示例任务</small></header>
+  <div class="toolbar" aria-label="任务筛选">
+    <details id="date-menu">
+      <summary id="date-summary" aria-label="日期筛选"></summary>
+      <div class="popover">
+        <fieldset aria-label="日期筛选方式">
+          <label><input type="radio" name="mode" value="month" checked>按月</label>
+          <label><input type="radio" name="mode" value="range">日期区间</label>
+        </fieldset>
+        <select id="month" aria-label="筛选月份"></select>
+        <div id="calendar" hidden>
+          <div class="calendar-head">
+            <button id="previous-month" type="button" aria-label="上个月">←</button>
+            <strong id="calendar-month" aria-live="polite"></strong>
+            <button id="next-month" type="button" aria-label="下个月">→</button>
+          </div>
+          <div class="calendar-grid" aria-hidden="true">
+            <small>一</small><small>二</small><small>三</small><small>四</small><small>五</small><small>六</small><small>日</small>
+          </div>
+          <div class="calendar-grid" id="calendar-days" role="group" aria-label="选择日期"></div>
+          <p class="muted" id="range-hint" aria-live="polite"></p>
+        </div>
+      </div>
+    </details>
+    <select id="status" aria-label="任务状态">
+      <option value="">All statuses</option><option>Pending</option><option>In progress</option><option>Blocked</option><option>Completed</option>
+    </select>
+    <select id="source" aria-label="任务来源">
+      <option value="">All sources</option><option>Trace</option><option>Workflow</option><option>Linked</option>
+    </select>
+    <input class="search" id="query" type="search" aria-label="搜索任务" placeholder="Search Tasks…">
+    <output id="count" aria-live="polite"></output>
+    <button id="reset" type="button">重置日期</button>
+  </div>
+  <div class="panes">
+    <section id="tasks" aria-label="匹配的任务"></section>
+    <section id="detail" aria-label="任务详情"></section>
+  </div>
+</main>
+<script>
+  const byId = id => document.getElementById(id);
+  const today = new Date();
+  const month = (offset = 0) => {
+    const date = new Date(today.getFullYear(), today.getMonth() + offset, 1);
+    return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0')].join('-');
+  };
+  const date = (day, offset = 0) => month(offset) + '-' + String(day).padStart(2, '0');
+  const defaultMonth = month();
+  const tasks = [
+    ['整理产品构建材料', date(24), 'In progress', 'Linked', '核对版本号与材料路径。'],
+    ['核对工作区任务清单', date(24), 'Completed', 'Trace', '整理本月任务的交付记录。'],
+    ['验证数据导出流程', date(18), 'Blocked', 'Workflow', '等候样例文件。'],
+    ['更新现场排查记录', date(12), 'In progress', 'Trace', '整理日志与复现条件。'],
+    ['整理迭代周报', date(5), 'Completed', 'Linked', '归档本周进展。'],
+    ['回读上月构建结果', date(27, -1), 'Completed', 'Workflow', '核对构建状态。'],
+    ['检查临时成果目录', date(18, -1), 'Pending', 'Trace', '确认待整理的临时文件。'],
+    ['归档历史工作记录', date(8, -2), 'Completed', 'Trace', '归档任务说明与交付物。']
+  ].map(([title, date, status, source, description], id) => ({ id, title, date, status, source, description }));
+
+  let filter = { mode: 'month', month: defaultMonth };
+  let lastMonth = defaultMonth;
+  let draftStart = null;
+  let calendarOffset = 0;
+  let selectedId = null;
+  const status = byId('status');
+  const source = byId('source');
+  const query = byId('query');
+  const menu = byId('date-menu');
+  const summary = byId('date-summary');
+  const monthField = byId('month');
+  const calendar = byId('calendar');
+  const days = byId('calendar-days');
+  monthField.innerHTML = '<option value="">All months</option>' + [0, -1, -2]
+    .map(offset => '<option>' + month(offset) + '</option>').join('');
+
+  function closeMenu() {
+    menu.open = false;
+    summary.focus();
+    syncMenu();
+  }
+
+  function syncMenu() {
+    draftStart = null;
+    const range = filter.mode === 'range';
+    const label = range ? filter.start + ' ～ ' + filter.end : filter.month || 'All months';
+    summary.textContent = label + ' ▾';
+    summary.setAttribute('aria-label', '日期筛选，' + label);
+    monthField.value = lastMonth;
+    setMode(range ? 'range' : 'month');
+  }
+
+  function setMode(mode) {
+    document.querySelectorAll('[name="mode"]').forEach(radio => {
+      radio.checked = radio.value === mode;
+    });
+    draftStart = null;
+    calendar.hidden = mode !== 'range';
+    monthField.hidden = mode !== 'month';
+    if (mode === 'range') {
+      const [year, monthNumber] = (filter.start || lastMonth || defaultMonth).split('-').map(Number);
+      calendarOffset = (year - today.getFullYear()) * 12 + monthNumber - 1 - today.getMonth();
+      renderCalendar();
+    }
+  }
+
+  function renderCalendar() {
+    const visibleMonth = new Date(today.getFullYear(), today.getMonth() + calendarOffset, 1);
+    const numDays = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() + 1, 0).getDate();
+    const leadingDays = (visibleMonth.getDay() + 6) % 7;
+    byId('calendar-month').textContent = month(calendarOffset);
+    days.replaceChildren();
+    for (let index = 0; index < leadingDays; index++) days.append(document.createElement('span'));
+    for (let day = 1; day <= numDays; day++) {
+      const value = date(day, calendarOffset);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = day;
+      button.dataset.date = value;
+      button.setAttribute('aria-label', value);
+      const inRange = draftStart ? value === draftStart
+        : filter.mode === 'range' && value >= filter.start && value <= filter.end;
+      button.setAttribute('aria-pressed', inRange);
+      const endpoint = draftStart ? value === draftStart : value === filter.start || value === filter.end;
+      button.classList.toggle('endpoint', endpoint);
+      if (value === date(today.getDate())) button.setAttribute('aria-current', 'date');
+      button.addEventListener('click', () => chooseDate(value));
+      days.append(button);
+    }
+    byId('range-hint').textContent = draftStart ? '已选 ' + draftStart + '，请选择另一个日期。'
+      : filter.mode === 'range' ? '点击日期可重新选择区间。' : '请选择起止日期。';
+  }
+
+  function chooseDate(value) {
+    if (!draftStart) {
+      draftStart = value;
+      renderCalendar();
+      days.querySelector('[data-date="' + value + '"]').focus();
+      return;
+    }
+    const [start, end] = [draftStart, value].sort();
+    filter = { mode: 'range', start, end };
+    closeMenu();
+    renderTasks();
+  }
+
+  function applyMonth(value) {
+    lastMonth = value;
+    filter = { mode: 'month', month: value };
+    closeMenu();
+    renderTasks();
+  }
+
+  function matchesDate(task) {
+    if (filter.mode === 'month') return !filter.month || task.date.startsWith(filter.month + '-');
+    return task.date >= filter.start && task.date <= filter.end;
+  }
+
+  function renderTasks() {
+    const search = query.value.trim().toLowerCase();
+    const visible = tasks.filter(task => matchesDate(task)
+      && (!status.value || task.status === status.value)
+      && (!source.value || task.source === source.value)
+      && [task.title, task.description].some(text => text.toLowerCase().includes(search)));
+    const current = visible.find(task => task.id === selectedId) ?? visible[0];
+    selectedId = current?.id ?? null;
+    byId('count').textContent = visible.length + (visible.length === 1 ? ' Task' : ' Tasks');
+    const list = byId('tasks');
+    list.replaceChildren();
+    for (const task of visible) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'task';
+      row.setAttribute('aria-pressed', task.id === selectedId);
+      row.innerHTML = '<span class="task-title"><span class="dot"></span></span><small></small>';
+      row.querySelector('.dot').classList.add(task.status.split(' ')[0]);
+      row.querySelector('.task-title').append(task.title);
+      row.lastElementChild.textContent = task.date + ' · ' + task.source;
+      row.addEventListener('click', () => {
+        selectedId = task.id;
+        for (const button of list.querySelectorAll('button')) button.setAttribute('aria-pressed', button === row);
+        renderDetail(task);
+      });
+      list.append(row);
+    }
+    if (!visible.length) {
+      const empty = document.createElement('p');
+      empty.className = 'muted empty';
+      empty.textContent = '没有符合条件的任务。';
+      list.append(empty);
+    }
+    renderDetail(current);
+  }
+
+  function renderDetail(task) {
+    const detail = byId('detail');
+    detail.hidden = !task;
+    detail.replaceChildren();
+    if (!task) return;
+    const title = document.createElement('h1');
+    title.textContent = task.title;
+    const meta = document.createElement('div');
+    meta.className = 'muted';
+    meta.textContent = [task.date, task.status, task.source].join(' · ');
+    const description = document.createElement('p');
+    description.textContent = task.description;
+    detail.append(title, meta, description);
+  }
+
+  document.querySelectorAll('[name="mode"]').forEach(radio => {
+    radio.addEventListener('change', () => {
+      if (radio.value === 'month') {
+        filter = { mode: 'month', month: lastMonth };
+        syncMenu();
+        renderTasks();
+      } else {
+        setMode('range');
+      }
+    });
+  });
+  monthField.addEventListener('change', () => applyMonth(monthField.value));
+  byId('previous-month').addEventListener('click', () => {
+    calendarOffset--;
+    renderCalendar();
+  });
+  byId('next-month').addEventListener('click', () => {
+    calendarOffset++;
+    renderCalendar();
+  });
+  for (const select of [status, source]) select.addEventListener('change', renderTasks);
+  query.addEventListener('input', renderTasks);
+  byId('reset').addEventListener('click', () => applyMonth(defaultMonth));
+  menu.addEventListener('toggle', () => {
+    if (!menu.open) syncMenu();
+  });
+  menu.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && menu.open) {
+      event.preventDefault();
+      closeMenu();
+    }
+  });
+  document.addEventListener('click', event => {
+    if (menu.open && !event.composedPath().includes(menu)) menu.open = false;
+  });
+  syncMenu();
+  renderTasks();
+</script>
+</body>
+</html>
