@@ -1,7 +1,7 @@
 use awm_core::{DateRange, Month, TaskFilter, TaskSource, TaskStatus, TaskSummary};
 use chrono::NaiveDate;
 
-fn task() -> TaskSummary {
+fn sample_task() -> TaskSummary {
     TaskSummary {
         id: "TASK-20260228-120000-a12345fedcba".into(),
         title: "Café launch".into(),
@@ -26,7 +26,7 @@ fn task() -> TaskSummary {
 
 #[test]
 fn filters_by_task_date_and_source_together() {
-    let task = task();
+    let task = sample_task();
     let mut filter = TaskFilter {
         month: Some("2026-02".parse().unwrap()),
         source: Some(TaskSource::Linked),
@@ -43,7 +43,7 @@ fn filters_by_task_date_and_source_together() {
 
 #[test]
 fn accepts_any_selected_canonical_status() {
-    let mut task = task();
+    let mut task = sample_task();
     let mut filter = TaskFilter {
         statuses: vec![TaskStatus::InProgress, TaskStatus::Unknown(String::new())],
         ..TaskFilter::default()
@@ -59,7 +59,7 @@ fn accepts_any_selected_canonical_status() {
 
 #[test]
 fn searches_title_summary_workflow_type_and_workflow_record_id() {
-    let task = task();
+    let task = sample_task();
     let mut filter = TaskFilter::default();
     for query in ["CAFÉ", "Ready", "rELEASE", "a12345FEDCBA"] {
         filter.query = Some(query.into());
@@ -74,9 +74,9 @@ fn date(year: i32, month: u32, day: u32) -> NaiveDate {
 }
 
 fn task_with_date(value: &str) -> TaskSummary {
-    let mut item = task();
-    item.date = value.into();
-    item
+    let mut task = sample_task();
+    task.date = value.into();
+    task
 }
 
 #[test]
@@ -144,26 +144,26 @@ fn date_range_rejects_malformed_and_invalid_task_dates() {
 
 #[test]
 fn date_range_matches_task_date_even_when_timestamps_differ() {
-    let mut item = task_with_date("2026-02-28");
-    item.created_at = Some("2026-03-10T09:00:00Z".into());
-    item.updated_at = Some("2026-03-12T18:30:00Z".into());
+    let mut task = task_with_date("2026-02-28");
+    task.created_at = Some("2026-03-10T09:00:00Z".into());
+    task.updated_at = Some("2026-03-12T18:30:00Z".into());
 
     let feb_filter = TaskFilter {
         date_range: Some(DateRange::inclusive(date(2026, 2, 27), date(2026, 2, 28))),
         ..TaskFilter::default()
     };
-    assert!(feb_filter.matches(&item));
+    assert!(feb_filter.matches(&task));
 
     let mar_filter = TaskFilter {
         date_range: Some(DateRange::inclusive(date(2026, 3, 1), date(2026, 3, 15))),
         ..TaskFilter::default()
     };
-    assert!(!mar_filter.matches(&item));
+    assert!(!mar_filter.matches(&task));
 }
 
 #[test]
 fn date_range_composes_with_status_source_query_and_tmp_filters() {
-    let base = task();
+    let base = sample_task();
     let filter = TaskFilter {
         date_range: Some(DateRange::inclusive(date(2026, 2, 20), date(2026, 3, 2))),
         statuses: vec![TaskStatus::Completed],

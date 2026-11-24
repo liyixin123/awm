@@ -146,7 +146,7 @@ fn date_range_filtering_end_to_end_checks_boundaries_composition_reclaimable_byt
     assert_eq!(shell.task_count(), 2);
     assert_eq!(shell.reclaimable_bytes(), 6);
     assert_eq!(
-        crate::date_filter::DateFilterMenu::trigger_label(shell.filter()),
+        crate::date_filter::date_trigger_label(shell.filter()),
         "2026-11"
     );
 
@@ -170,7 +170,7 @@ fn date_range_filtering_end_to_end_checks_boundaries_composition_reclaimable_byt
     ));
     assert!(!menu.is_open());
     assert_eq!(
-        crate::date_filter::DateFilterMenu::trigger_label(shell.filter()),
+        crate::date_filter::date_trigger_label(shell.filter()),
         "2026-10-28 \u{2013} 2026-11-04"
     );
     assert_eq!(
@@ -217,7 +217,7 @@ fn date_range_filtering_end_to_end_checks_boundaries_composition_reclaimable_byt
     );
     assert_eq!(shell.reclaimable_bytes(), 10);
 
-    // Switching back to By month restores last_month (2026-11).
+    // Switching back to By month restores saved_month (2026-11).
     shell.update_filter(|filter| {
         filter.statuses.clear();
         filter.source = None;

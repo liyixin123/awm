@@ -24,12 +24,30 @@ pub enum DateMenuMode {
     Range,
 }
 
+/// Direction to step the range picker calendar month.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MonthStep {
+    Prev,
+    Next,
+}
+
 /// Visual highlight state for a day cell in the range picker calendar.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DayHighlight {
     None,
     InRange,
     Endpoint,
+}
+
+/// Format the toolbar trigger label from the currently applied date filter.
+pub fn date_trigger_label(filter: &TaskFilter) -> String {
+    if let Some(range) = filter.date_range {
+        range.to_string()
+    } else if let Some(month) = filter.month {
+        month.to_string()
+    } else {
+        "All months".to_owned()
+    }
 }
 
 /// State machine for the unified month / date-range toolbar menu.
@@ -63,28 +81,16 @@ impl DateFilterMenu {
         self.calendar_month
     }
 
-    /// Format the toolbar trigger label from the currently applied date filter.
-    pub fn trigger_label(filter: &TaskFilter) -> String {
-        if let Some(range) = filter.date_range {
-            range.to_string()
-        } else if let Some(month) = filter.month {
-            month.to_string()
-        } else {
-            "All months".to_owned()
-        }
-    }
-
     /// Sync menu open state from the popover without mutating the active filter.
     pub fn set_open(&mut self, open: bool, shell: &Shell) {
         self.open = open;
         self.draft_start = None;
-        if let Some(range) = shell.filter().date_range {
-            self.mode = DateMenuMode::Range;
-            self.calendar_month = Month::from_date(range.start());
+        self.mode = if shell.filter().date_range.is_some() {
+            DateMenuMode::Range
         } else {
-            self.mode = DateMenuMode::Month;
-            self.calendar_month = shell.last_month().unwrap_or_else(|| shell.current_month());
-        }
+            DateMenuMode::Month
+        };
+        self.calendar_month = shell.calendar_anchor_month();
     }
 
     /// Switch between month and date-range modes; returns `true` if `shell`'s active filter changed.
@@ -96,16 +102,11 @@ impl DateFilterMenu {
         self.draft_start = None;
         match mode {
             DateMenuMode::Month => {
-                shell.restore_last_month();
+                shell.restore_saved_month();
                 true
             }
             DateMenuMode::Range => {
-                self.calendar_month = shell
-                    .filter()
-                    .date_range
-                    .map(|range| Month::from_date(range.start()))
-                    .or_else(|| shell.last_month())
-                    .unwrap_or_else(|| shell.current_month());
+                self.calendar_month = shell.calendar_anchor_month();
                 false
             }
         }
@@ -255,7 +256,8 @@ impl DateFilterMenu {
                     .accessibility_label("Previous month")
                     .tooltip("Previous month")
                     .on_click(move |_, _, cx| {
-                        let _ = prev_view.update(cx, |view, cx| view.step_calendar_month(-1, cx));
+                        let _ = prev_view
+                            .update(cx, |view, cx| view.step_calendar_month(MonthStep::Prev, cx));
                     }),
             )
             .child(
@@ -272,7 +274,8 @@ impl DateFilterMenu {
                     .accessibility_label("Next month")
                     .tooltip("Next month")
                     .on_click(move |_, _, cx| {
-                        let _ = next_view.update(cx, |view, cx| view.step_calendar_month(1, cx));
+                        let _ = next_view
+                            .update(cx, |view, cx| view.step_calendar_month(MonthStep::Next, cx));
                     }),
             );
 
@@ -451,7 +454,7 @@ mod tests {
         ];
         let reclaimable = tasks
             .iter()
-            .map(|item| (item.id.clone(), item.tmp_bytes))
+            .map(|task| (task.id.clone(), task.tmp_bytes))
             .collect();
         shell.replace_scan(
             ScanResult {
@@ -472,7 +475,7 @@ mod tests {
         assert!(!menu.is_open());
         assert_eq!(menu.mode(), DateMenuMode::Month);
         assert_eq!(menu.calendar_month(), current_month);
-        assert_eq!(DateFilterMenu::trigger_label(shell.filter()), "2026-11");
+        assert_eq!(date_trigger_label(shell.filter()), "2026-11");
         assert_eq!(shell.task_count(), 2);
         assert_eq!(shell.reclaimable_bytes(), 50);
     }
@@ -486,14 +489,14 @@ mod tests {
         menu.set_open(true, &shell);
         menu.choose_month(None, &mut shell);
         assert!(!menu.is_open());
-        assert_eq!(DateFilterMenu::trigger_label(shell.filter()), "All months");
+        assert_eq!(date_trigger_label(shell.filter()), "All months");
         assert_eq!(shell.task_count(), 5);
         assert_eq!(shell.reclaimable_bytes(), 105);
 
         menu.set_open(true, &shell);
         menu.choose_month(Some(oct), &mut shell);
         assert!(!menu.is_open());
-        assert_eq!(DateFilterMenu::trigger_label(shell.filter()), "2026-10");
+        assert_eq!(date_trigger_label(shell.filter()), "2026-10");
         assert_eq!(shell.task_count(), 2);
         assert_eq!(shell.reclaimable_bytes(), 15);
     }
@@ -525,7 +528,7 @@ mod tests {
         assert!(!menu.is_open());
         assert_eq!(menu.draft_start, None);
         assert_eq!(
-            DateFilterMenu::trigger_label(shell.filter()),
+            date_trigger_label(shell.filter()),
             "2026-10-28 \u{2013} 2026-11-02"
         );
         assert_eq!(
@@ -554,7 +557,7 @@ mod tests {
             Some(DateRange::inclusive(date(2026, 10, 28), date(2026, 11, 20)))
         );
         assert_eq!(
-            DateFilterMenu::trigger_label(shell.filter()),
+            date_trigger_label(shell.filter()),
             "2026-10-28 \u{2013} 2026-11-20"
         );
         assert_eq!(shell.task_count(), 3);
@@ -563,7 +566,7 @@ mod tests {
         assert!(!menu.choose_date(date(2026, 11, 2), &mut shell));
         assert!(menu.choose_date(date(2026, 11, 2), &mut shell));
         assert_eq!(
-            DateFilterMenu::trigger_label(shell.filter()),
+            date_trigger_label(shell.filter()),
             "2026-11-02 \u{2013} 2026-11-02"
         );
         assert_eq!(
@@ -614,10 +617,11 @@ mod tests {
     #[test]
     fn switching_back_to_month_mode_restores_specific_month_or_all_months() {
         let oct: Month = "2026-10".parse().unwrap();
+        let nov: Month = "2026-11".parse().unwrap();
         let mut shell = populated_shell();
-        let mut menu = DateFilterMenu::new("2026-11".parse().unwrap());
+        let mut menu = DateFilterMenu::new(nov);
 
-        // Last month = Some(2026-10)
+        // Saved month = Some(2026-10)
         menu.set_open(true, &shell);
         menu.choose_month(Some(oct), &mut shell);
         menu.set_open(true, &shell);
@@ -632,14 +636,14 @@ mod tests {
         assert!(menu.is_open());
         assert_eq!(shell.filter().month, Some(oct));
         assert_eq!(shell.filter().date_range, None);
-        assert_eq!(DateFilterMenu::trigger_label(shell.filter()), "2026-10");
+        assert_eq!(date_trigger_label(shell.filter()), "2026-10");
 
-        // Last month = None (All months)
+        // Saved month = None (All months)
         menu.choose_month(None, &mut shell);
         assert_eq!(shell.task_count(), 5);
         menu.set_open(true, &shell);
         assert!(!menu.select_mode(DateMenuMode::Range, &mut shell));
-        assert_eq!(menu.calendar_month(), shell.current_month());
+        assert_eq!(menu.calendar_month(), nov);
         menu.choose_date(date(2026, 11, 2), &mut shell);
         menu.choose_date(date(2026, 11, 2), &mut shell);
         assert_eq!(shell.task_count(), 1);
@@ -648,7 +652,7 @@ mod tests {
         assert!(menu.select_mode(DateMenuMode::Month, &mut shell));
         assert_eq!(shell.filter().month, None);
         assert_eq!(shell.filter().date_range, None);
-        assert_eq!(DateFilterMenu::trigger_label(shell.filter()), "All months");
+        assert_eq!(date_trigger_label(shell.filter()), "All months");
         assert_eq!(shell.task_count(), 5);
     }
 

@@ -4,7 +4,7 @@ use awm_core::{DateRange, Month, ScanResult, TaskFilter, TaskSummary};
 
 pub struct Shell {
     current_month: Month,
-    last_month: Option<Month>,
+    saved_month: Option<Month>,
     filter: TaskFilter,
     scan: Option<ScanResult>,
     visible_indices: Vec<usize>,
@@ -20,7 +20,7 @@ impl Shell {
     pub fn new(current_month: Month) -> Self {
         Self {
             current_month,
-            last_month: Some(current_month),
+            saved_month: Some(current_month),
             filter: TaskFilter {
                 month: Some(current_month),
                 ..TaskFilter::default()
@@ -60,8 +60,8 @@ impl Shell {
         if let Some(selected) = self.filter.month {
             months.insert(selected);
         }
-        if let Some(last_month) = self.last_month {
-            months.insert(last_month);
+        if let Some(saved_month) = self.saved_month {
+            months.insert(saved_month);
         }
         self.months = months.into_iter().rev().collect();
         self.reclaimable_by_task = reclaimable_by_task;
@@ -117,30 +117,31 @@ impl Shell {
 
     /// Apply a month filter (or `None` for all months) and clear any active date range.
     pub fn set_month(&mut self, month: Option<Month>) {
-        self.last_month = month;
+        self.saved_month = month;
         self.filter.month = month;
         self.filter.date_range = None;
         self.apply_filter();
     }
 
-    /// Apply an inclusive date range and clear the active month filter while preserving `last_month`.
+    /// Apply an inclusive date range and clear the active month filter while preserving `saved_month`.
     pub fn set_date_range(&mut self, range: DateRange) {
         self.filter.month = None;
         self.filter.date_range = Some(range);
         self.apply_filter();
     }
 
-    /// Restore the last month selection chosen in month mode.
-    pub fn restore_last_month(&mut self) {
-        self.set_month(self.last_month);
+    /// Restore the month filter saved in month mode.
+    pub fn restore_saved_month(&mut self) {
+        self.set_month(self.saved_month);
     }
 
-    pub fn last_month(&self) -> Option<Month> {
-        self.last_month
-    }
-
-    pub fn current_month(&self) -> Month {
-        self.current_month
+    /// Return the month the range calendar should open on: active range start, saved month, or current month.
+    pub fn calendar_anchor_month(&self) -> Month {
+        self.filter
+            .date_range
+            .map(|range| Month::from_date(range.start()))
+            .or(self.saved_month)
+            .unwrap_or(self.current_month)
     }
 
     fn apply_filter(&mut self) {
@@ -304,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn set_date_range_preserves_last_month_and_suppresses_offer_all_tasks() {
+    fn set_date_range_preserves_saved_month_and_suppresses_offer_all_tasks() {
         let current_month = "2026-11".parse().unwrap();
         let mut shell = Shell::new(current_month);
         shell.replace_scan(
@@ -315,6 +316,7 @@ mod tests {
             HashMap::new(),
         );
         assert!(shell.offer_all_tasks());
+        assert_eq!(shell.calendar_anchor_month(), current_month);
 
         let range = awm_core::DateRange::inclusive(
             chrono::NaiveDate::from_ymd_opt(2026, 10, 28).unwrap(),
@@ -324,7 +326,11 @@ mod tests {
 
         assert_eq!(shell.filter().month, None);
         assert_eq!(shell.filter().date_range, Some(range));
-        assert_eq!(shell.last_month(), Some(current_month));
+        assert_eq!(shell.saved_month, Some(current_month));
+        assert_eq!(
+            shell.calendar_anchor_month(),
+            Month::from_date(range.start())
+        );
         assert!(!shell.offer_all_tasks());
         assert_eq!(
             shell
@@ -336,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_last_month_reapplies_both_specific_month_and_all_months() {
+    fn restore_saved_month_reapplies_both_specific_month_and_all_months() {
         let oct: Month = "2026-10".parse().unwrap();
         let nov: Month = "2026-11".parse().unwrap();
         let mut shell = Shell::new(nov);
@@ -354,10 +360,11 @@ mod tests {
         );
 
         shell.set_month(Some(oct));
+        assert_eq!(shell.calendar_anchor_month(), oct);
         assert_eq!(shell.task_count(), 1);
         shell.set_date_range(range);
         assert_eq!(shell.task_count(), 2);
-        shell.restore_last_month();
+        shell.restore_saved_month();
         assert_eq!(shell.filter().month, Some(oct));
         assert_eq!(shell.filter().date_range, None);
         assert_eq!(
@@ -369,13 +376,14 @@ mod tests {
         );
 
         shell.set_month(None);
+        assert_eq!(shell.calendar_anchor_month(), nov);
         assert_eq!(shell.task_count(), 2);
         shell.set_date_range(awm_core::DateRange::inclusive(
             chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
             chrono::NaiveDate::from_ymd_opt(2026, 10, 31).unwrap(),
         ));
         assert_eq!(shell.task_count(), 1);
-        shell.restore_last_month();
+        shell.restore_saved_month();
         assert_eq!(shell.filter().month, None);
         assert_eq!(shell.filter().date_range, None);
         assert_eq!(shell.task_count(), 2);

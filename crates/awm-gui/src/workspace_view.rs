@@ -23,7 +23,7 @@ use gpui_component::{
 };
 
 use crate::{
-    date_filter::{DateFilterMenu, DateMenuMode},
+    date_filter::{date_trigger_label, DateFilterMenu, DateMenuMode, MonthStep},
     detail_view::DetailView,
     shell::Shell,
     workspace_dialog::WorkspaceDialog,
@@ -167,11 +167,10 @@ impl WorkspaceView {
         }
     }
 
-    pub(crate) fn step_calendar_month(&mut self, delta: i32, cx: &mut Context<Self>) {
-        if delta < 0 {
-            self.date_menu.prev_calendar_month();
-        } else {
-            self.date_menu.next_calendar_month();
+    pub(crate) fn step_calendar_month(&mut self, step: MonthStep, cx: &mut Context<Self>) {
+        match step {
+            MonthStep::Prev => self.date_menu.prev_calendar_month(),
+            MonthStep::Next => self.date_menu.next_calendar_month(),
         }
         cx.notify();
     }
@@ -316,7 +315,7 @@ impl WorkspaceView {
             })
             .trigger(dropdown(
                 "date-filter-trigger",
-                DateFilterMenu::trigger_label(self.shell.filter()),
+                date_trigger_label(self.shell.filter()),
             ))
             .content(move |_, _, cx| {
                 menu.render_content(
