@@ -236,7 +236,7 @@ fn list_accepts_a_data_root_without_a_trace_root() {
 }
 
 #[test]
-fn explicit_invalid_paths_fail_even_when_a_workspace_is_discoverable() {
+fn explicit_invalid_root_paths_fail_even_when_a_workspace_is_discoverable() {
     let fixture = fixture();
     fs::create_dir(fixture.path().join("cwd/tasks")).unwrap();
     fs::create_dir(fixture.path().join("cwd/workflows")).unwrap();
@@ -245,7 +245,6 @@ fn explicit_invalid_paths_fail_even_when_a_workspace_is_discoverable() {
     for (flag, path) in [
         ("--workspace", fixture.path().join("home")), // exists without tasks/
         ("--data-root", not_a_directory),
-        ("--config", fixture.path().join("missing.json")),
     ] {
         let output = awm(fixture.path())
             .args(["list", "--json", flag])
@@ -262,6 +261,46 @@ fn explicit_invalid_paths_fail_even_when_a_workspace_is_discoverable() {
             .unwrap()
             .contains(flag));
     }
+}
+
+#[test]
+fn missing_explicit_runtime_config_respects_root_precedence_and_fallback() {
+    let fixture = fixture();
+    let path = fixture.path();
+    let data = path.join("data");
+    let config = path.join("missing.json");
+    let repo = path.join("cwd");
+    fs::create_dir_all(repo.join("tasks")).unwrap();
+    fs::create_dir(repo.join("workflows")).unwrap();
+    fs::create_dir(&data).unwrap();
+
+    assert_roots(
+        awm(path)
+            .arg("--workspace")
+            .arg(&repo)
+            .arg("--data-root")
+            .arg(&data)
+            .arg("--config")
+            .arg(&config),
+        &repo.join("tasks"),
+        &data,
+    );
+
+    let output = awm(path)
+        .args(["list", "--json", "--config"])
+        .arg(&config)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["workspace"]["data_root"], Value::Null);
+    let warnings = envelope["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|warning| warning
+        .as_str()
+        .is_some_and(|warning| warning.contains("--config") && warning.contains("missing.json"))));
+    assert!(warnings
+        .iter()
+        .any(|warning| warning == "Data Root was not found"));
 }
 
 #[test]
@@ -401,6 +440,7 @@ fn list_composes_all_filters_in_json_and_the_human_readable_table() {
         let scratch = path.join("runs/demo/scratch");
         fs::create_dir_all(&scratch).unwrap();
         fs::write(scratch.join("output.txt"), scratch_contents).unwrap();
+        fs::write(scratch.join("README.MD"), "protected").unwrap();
         fs::write(
             path.join("task.json"),
             serde_json::json!({

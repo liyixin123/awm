@@ -57,13 +57,15 @@ fn aggregates_task_sources_statuses_and_artifact_bytes() {
 }
 
 #[test]
-fn measures_global_cache_and_tmp_separately_from_task_bytes() {
+fn measures_reclaimable_global_cache_and_tmp_separately_from_task_bytes() {
     let data_root = tempfile::tempdir().unwrap();
     for (path, contents) in [
         ("cache/first", b"abc".as_slice()),
         ("cache/nested/second", b"de".as_slice()),
         ("tmp/current", b"scratch".as_slice()),
         ("config/ignored", b"other".as_slice()),
+        ("cache/README.MD", b"protected".as_slice()),
+        ("tmp/Output/keep.txt", b"protected".as_slice()),
     ] {
         let path = data_root.path().join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -115,4 +115,39 @@ pub(crate) fn existing_directory(path: &Path, warnings: &mut Vec<String>) -> boo
             false
         }
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn open_file(path: &Path) -> io::Result<File> {
+    use rustix::fs::{open, openat, Mode, OFlags};
+    use std::path::Component;
+
+    let directory = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut components = path.components().peekable();
+    if components.next() != Some(Component::RootDir) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected an absolute path",
+        ));
+    }
+
+    // Open each component relative to the previous descriptor so replacing an
+    // ancestor with a symlink after path validation cannot redirect the read.
+    let mut parent = open("/", directory, Mode::empty())?;
+    while let Some(Component::Normal(name)) = components.next() {
+        if components.peek().is_none() {
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            return Ok(openat(&parent, name, flags, Mode::empty())?.into());
+        }
+        parent = openat(&parent, name, directory, Mode::empty())?;
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "Expected a file path",
+    ))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn open_file(path: &Path) -> io::Result<File> {
+    File::open(path)
 }

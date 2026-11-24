@@ -1,6 +1,9 @@
 use crate::files::{directory_usage, visible_directories};
+use crate::scratch::{reclaimable_bytes, trace_scratch_root};
+use crate::timestamp::Timestamp;
+use crate::workflow::find_record_id;
 use crate::{TaskSource, TaskStatus, TaskSummary};
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use std::fs;
 use std::path::Path;
 
@@ -78,7 +81,7 @@ fn scan_trace(path: &Path, date: &str, name: &str) -> ScannedTrace {
             .push(format!("Cannot read README.md: {error}")),
     }
     task.raw_bytes = directory_usage(&path.join("raw"), &mut task.warnings).bytes;
-    task.tmp_bytes = directory_usage(&path.join("tmp"), &mut task.warnings).bytes;
+    task.tmp_bytes = reclaimable_bytes(&trace_scratch_root(path), &mut task.warnings);
     let final_usage = directory_usage(&path.join("final"), &mut task.warnings);
     task.final_count = final_usage.file_count;
     task.final_bytes = final_usage.bytes;
@@ -167,7 +170,7 @@ fn parse_readme(contents: &str, task: &mut TaskSummary, original_status: &mut St
                     reference.to_lowercase().as_str(),
                     "" | "无" | "無" | "none" | "-"
                 ) {
-                    task.workflow_record_id = workflow_record_id(reference).map(str::to_owned);
+                    task.workflow_record_id = find_record_id(reference).map(str::to_owned);
                     task.workflow_reference = Some(reference.to_owned());
                 }
             }
@@ -246,43 +249,20 @@ fn metadata(line: &str) -> Option<(String, &str)> {
 }
 
 fn timestamp(value: &str, warnings: &mut Vec<String>, label: &str) -> Option<String> {
-    if DateTime::parse_from_rfc3339(value).is_ok() {
-        return Some(value.to_owned());
+    match Timestamp::parse(value) {
+        Some(Timestamp::Zoned(_)) => Some(value.to_owned()),
+        Some(Timestamp::Local(_)) => Some(value.replace(' ', "T")),
+        None => {
+            warnings.push(format!("Invalid {label} in README.md: {value:?}"));
+            None
+        }
     }
-    let iso = value.replace(' ', "T");
-    if NaiveDateTime::parse_from_str(&iso, "%Y-%m-%dT%H:%M:%S%.f").is_ok() {
-        return Some(iso);
-    }
-    warnings.push(format!("Invalid {label} in README.md: {value:?}"));
-    None
 }
 
 fn link_target(value: &str) -> Option<&str> {
     let (_, target) = value.strip_prefix('[')?.split_once("](")?;
     let target = target.strip_suffix(')')?.trim();
     Some(target.trim_start_matches('<').trim_end_matches('>'))
-}
-
-pub(crate) fn workflow_record_id(reference: &str) -> Option<&str> {
-    reference
-        .split(|character: char| !character.is_ascii_alphanumeric() && character != '-')
-        .find(|word| {
-            let Some(rest) = word.strip_prefix("TASK-") else {
-                return false;
-            };
-            let mut parts = rest.split('-');
-            match (parts.next(), parts.next(), parts.next(), parts.next()) {
-                (Some(date), Some(time), Some(suffix), None) => {
-                    date.len() == 8
-                        && date.bytes().all(|byte| byte.is_ascii_digit())
-                        && time.len() == 6
-                        && time.bytes().all(|byte| byte.is_ascii_digit())
-                        && suffix.len() == 12
-                        && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-                }
-                _ => false,
-            }
-        })
 }
 
 #[cfg(test)]

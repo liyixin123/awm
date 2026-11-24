@@ -59,15 +59,9 @@ impl Workspace {
             .clone()
             .or_else(|| env_path("AGENT_WORKSPACE_DATA_ROOT"));
 
-        if let Some(path) = &options.config {
-            if !path.is_file() {
-                return Err(invalid_path("--config", path, "a workspace.json file"));
-            }
-        }
-
         let mut warnings = Vec::new();
         let awm_config: AwmConfig = if repo.is_none() || data.is_none() {
-            read_config(awm_config_path(), &mut warnings, toml::from_str)
+            read_config(awm_config_path(), &mut warnings, false, toml::from_str)
         } else {
             AwmConfig::default()
         };
@@ -109,10 +103,12 @@ impl Workspace {
                     .clone()
                     .or_else(|| env_path("AGENT_WORKSPACE_CONFIG"))
                     .or_else(|| default_data_root().map(|path| path.join("config/workspace.json")));
-                let runtime_config: RuntimeConfig =
-                    read_config(runtime_config_path, &mut warnings, |text| {
-                        serde_json::from_str(text)
-                    });
+                let runtime_config: RuntimeConfig = read_config(
+                    runtime_config_path,
+                    &mut warnings,
+                    options.config.is_some(),
+                    |text| serde_json::from_str(text),
+                );
                 runtime_config.data_root
             })
             .or_else(default_data_root)
@@ -161,11 +157,19 @@ fn invalid_path(flag: &str, path: &Path, expected: &str) -> WorkspaceError {
 fn read_config<T: Default, E: std::fmt::Display>(
     path: Option<PathBuf>,
     warnings: &mut Vec<String>,
+    explicit: bool,
     parse: impl FnOnce(&str) -> Result<T, E>,
 ) -> T {
     let Some(path) = path else {
         return T::default();
     };
+    if explicit && !path.is_file() {
+        warnings.push(format!(
+            "--config requires a workspace.json file: {}",
+            path.display()
+        ));
+        return T::default();
+    }
     match fs::read_to_string(&path) {
         Ok(contents) => match parse(&contents) {
             Ok(config) => config,
@@ -175,7 +179,7 @@ fn read_config<T: Default, E: std::fmt::Display>(
             }
         },
         Err(error) => {
-            if error.kind() != ErrorKind::NotFound {
+            if explicit || error.kind() != ErrorKind::NotFound {
                 warnings.push(format!("Cannot read {}: {error}", path.display()));
             }
             T::default()

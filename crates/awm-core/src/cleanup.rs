@@ -1,8 +1,11 @@
-use crate::files::{existing_directory, visible_directories, visit_files};
+use crate::files::{existing_directory, visit_files};
+use crate::scratch::{
+    is_reclaimable_task_path, reclaimable_name, trace_scratch_root, workflow_scratch_roots,
+    GLOBAL_SCRATCH,
+};
 use crate::{scan_workspace, Month, TaskStatus, TaskSummary, Workspace};
 use serde::Serialize;
-use std::ffi::OsStr;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default)]
 pub struct CleanupOptions {
@@ -69,7 +72,7 @@ pub fn cleanup_plan(workspace: &Workspace, options: &CleanupOptions) -> CleanupP
     plan.warnings.extend(scan.warnings);
 
     if let Some(data_root) = &workspace.data_root {
-        for name in ["cache", "tmp"] {
+        for name in GLOBAL_SCRATCH {
             plan.add_directory(&data_root.join(name), None, options.min_bytes);
         }
     }
@@ -105,13 +108,12 @@ impl CleanupPlan {
                 continue;
             }
             if let Some(path) = &task.trace_dir {
-                self.add_directory(&path.join("tmp"), Some(task), options.min_bytes);
+                self.add_directory(&trace_scratch_root(path), Some(task), options.min_bytes);
             }
             if let Some(path) = &task.workflow_dir {
-                for run in visible_directories(&path.join("runs"), &mut self.warnings) {
-                    if run.file_name().is_some_and(allowed_name) {
-                        self.add_directory(&run.join("scratch"), Some(task), options.min_bytes);
-                    }
+                let roots = workflow_scratch_roots(path, &mut self.warnings, reclaimable_name);
+                for root in roots {
+                    self.add_directory(&root, Some(task), options.min_bytes);
                 }
             }
         }
@@ -133,79 +135,39 @@ impl CleanupPlan {
                     task.status
                 )
             });
-        visit_files(root, &mut self.warnings, allowed_name, |path, metadata| {
-            let safety_level = match task {
-                Some(task) => task.cleanup_safety(&path),
-                None => Some(CleanupSafety::Safe),
-            };
-            let Some(safety_level) = safety_level else {
-                return;
-            };
-            let bytes = metadata.len();
-            if bytes < min_bytes {
-                return;
-            }
-            self.total_reclaimable_bytes = self.total_reclaimable_bytes.saturating_add(bytes);
-            self.candidates.push(CleanupCandidate {
-                path,
-                bytes,
-                safety_level,
-                task_id: task.map(|task| task.id.clone()),
-                reason: reason.clone(),
-            });
-        });
+        visit_files(
+            root,
+            &mut self.warnings,
+            reclaimable_name,
+            |path, metadata| {
+                let safety_level = match task {
+                    Some(task) => task.cleanup_safety(&path),
+                    None => Some(CleanupSafety::Safe),
+                };
+                let Some(safety_level) = safety_level else {
+                    return;
+                };
+                let bytes = metadata.len();
+                if bytes < min_bytes {
+                    return;
+                }
+                self.total_reclaimable_bytes = self.total_reclaimable_bytes.saturating_add(bytes);
+                self.candidates.push(CleanupCandidate {
+                    path,
+                    bytes,
+                    safety_level,
+                    task_id: task.map(|task| task.id.clone()),
+                    reason: reason.clone(),
+                });
+            },
+        );
     }
-}
-
-fn allowed_name(name: &OsStr) -> bool {
-    ![
-        "README.md",
-        "raw",
-        "final",
-        "task.json",
-        "context.md",
-        "references.json",
-        "input",
-        "evidence",
-        "output",
-    ]
-    .into_iter()
-    .any(|protected| {
-        name.as_encoded_bytes()
-            .eq_ignore_ascii_case(protected.as_bytes())
-    })
 }
 
 impl TaskSummary {
     /// Classify a file from a Task inventory by its full path and the Task's status.
     /// Returns `None` for paths outside the cleanup whitelist or with a protected name.
     pub fn cleanup_safety(&self, path: &Path) -> Option<CleanupSafety> {
-        let trace_scratch = self.trace_dir.as_ref().is_some_and(|root| {
-            path.strip_prefix(root.join("tmp"))
-                .is_ok_and(allowed_scratch_path)
-        });
-        let workflow_scratch = self.workflow_dir.as_ref().is_some_and(|root| {
-            let Ok(relative) = path.strip_prefix(root.join("runs")) else {
-                return false;
-            };
-            let mut parts = relative.components();
-            let Some(Component::Normal(run)) = parts.next() else {
-                return false;
-            };
-            allowed_name(run)
-                && !run.as_encoded_bytes().starts_with(b".")
-                && parts.next() == Some(Component::Normal(OsStr::new("scratch")))
-                && allowed_scratch_path(parts.as_path())
-        });
-
-        (trace_scratch || workflow_scratch).then(|| CleanupSafety::for_task(&self.status))
+        is_reclaimable_task_path(self, path).then(|| CleanupSafety::for_task(&self.status))
     }
-}
-
-fn allowed_scratch_path(path: &Path) -> bool {
-    !path.as_os_str().is_empty()
-        && path.components().all(|part| match part {
-            Component::Normal(name) => allowed_name(name),
-            _ => false,
-        })
 }

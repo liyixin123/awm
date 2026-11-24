@@ -1,7 +1,7 @@
+use crate::timestamp::Timestamp;
 use crate::trace::ScannedTrace;
 use crate::workflow::ScannedWorkflow;
 use crate::{TaskSource, TaskSummary, Workspace};
-use chrono::DateTime;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -172,15 +172,15 @@ fn merge(trace: ScannedTrace, mut workflow: ScannedWorkflow) -> TaskSummary {
     let trace_is_newer = task
         .updated_at
         .as_deref()
-        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .and_then(Timestamp::parse)
         .zip(
             workflow
                 .task
                 .updated_at
                 .as_deref()
-                .and_then(|value| DateTime::parse_from_rfc3339(value).ok()),
+                .and_then(Timestamp::parse),
         )
-        .is_some_and(|(trace, workflow)| trace > workflow);
+        .is_some_and(|(trace, workflow)| trace.is_later_than(&workflow));
     if task.status != workflow.task.status {
         task.warnings.push(format!(
             "Task Status conflict: Trace status {:?}, Workflow Record status {:?}",

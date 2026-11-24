@@ -578,6 +578,7 @@ name = "awm-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -594,7 +595,6 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
- "rustix",
  "serde_json",
  "tempfile",
 ]

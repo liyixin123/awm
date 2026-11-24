@@ -1,4 +1,5 @@
-use crate::files::directory_usage;
+use crate::files::existing_directory;
+use crate::scratch::{reclaimable_bytes, GLOBAL_SCRATCH};
 use crate::{TaskSource, TaskStatus, TaskSummary, Workspace};
 use serde::Serialize;
 
@@ -76,11 +77,17 @@ pub fn workspace_stats<'a>(
         stats.task_bytes.raw_bytes = stats.task_bytes.raw_bytes.saturating_add(task.raw_bytes);
         stats.task_bytes.tmp_bytes = stats.task_bytes.tmp_bytes.saturating_add(task.tmp_bytes);
     }
-    if let Some(root) = &workspace.data_root {
-        stats.global_scratch.cache_bytes =
-            directory_usage(&root.join("cache"), &mut result.warnings).bytes;
-        stats.global_scratch.tmp_bytes =
-            directory_usage(&root.join("tmp"), &mut result.warnings).bytes;
+    if let Some(root) = workspace
+        .data_root
+        .as_deref()
+        .filter(|root| existing_directory(root, &mut result.warnings))
+    {
+        let [cache_bytes, tmp_bytes] =
+            GLOBAL_SCRATCH.map(|name| reclaimable_bytes(&root.join(name), &mut result.warnings));
+        stats.global_scratch = GlobalScratch {
+            cache_bytes,
+            tmp_bytes,
+        };
     }
     result
 }

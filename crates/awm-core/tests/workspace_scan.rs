@@ -80,6 +80,37 @@ fn scans_standalone_workflow_records_and_counts_their_artifacts() {
     assert!(task.warnings.is_empty());
 }
 
+#[test]
+fn rejects_noncanonical_workflow_record_ids() {
+    let data = tempfile::tempdir().unwrap();
+    for (index, id) in [
+        "TASK-",
+        "TASK-invalid",
+        "TASK-20261004-010000-a12345fedcb",
+        "TASK-20261004-010000-z12345fedcba",
+        "TASK-20261004-010000-a12345fedcba-extra",
+        "prefix TASK-20261004-010000-a12345fedcba",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        record(data.path(), &format!("2026/{index}"), json!({"id": id}));
+    }
+    record(data.path(), &format!("2026/{RECORD_ID}"), json!({}));
+
+    let scan = scan_workspace(&Workspace {
+        data_root: Some(data.path().to_owned()),
+        ..Workspace::default()
+    });
+    assert_eq!(scan.tasks.len(), 1);
+    assert_eq!(scan.tasks[0].id, RECORD_ID);
+    assert_eq!(scan.warnings.len(), 6);
+    assert!(scan
+        .warnings
+        .iter()
+        .all(|warning| warning.contains("Missing or invalid Workflow Record ID in task.json")));
+}
+
 fn trace(root: &Path, name: &str, status: &str, updated_at: &str, link: &str) -> PathBuf {
     let path = root.join("2026-10-04").join(name);
     write(
@@ -138,6 +169,36 @@ fn links_trace_to_workflow_id_and_uses_the_newer_status_instant() {
     assert_eq!(task.warnings.len(), 1);
     assert!(task.warnings[0].contains("受阻"));
     assert!(task.warnings[0].contains("done"));
+}
+
+#[test]
+fn uses_the_newer_local_timestamp_for_conflicting_linked_statuses() {
+    let data = tempfile::tempdir().unwrap();
+    let traces = tempfile::tempdir().unwrap();
+    record(
+        data.path(),
+        &format!("2026/{RECORD_ID}"),
+        json!({"updated_at": "2026-10-04 10:00:00.100"}),
+    );
+    trace(
+        traces.path(),
+        "local",
+        "blocked",
+        "2026-10-04 10:00:00.200",
+        RECORD_ID,
+    );
+    let scan = scan_workspace(&Workspace {
+        trace_root: Some(traces.path().to_owned()),
+        data_root: Some(data.path().to_owned()),
+        ..Workspace::default()
+    });
+    assert_eq!(scan.tasks.len(), 1);
+    assert_eq!(scan.tasks[0].source, TaskSource::Linked);
+    assert_eq!(scan.tasks[0].status, TaskStatus::Blocked);
+    assert_eq!(
+        scan.tasks[0].updated_at.as_deref(),
+        Some("2026-10-04T10:00:00.200")
+    );
 }
 
 #[test]

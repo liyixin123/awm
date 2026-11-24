@@ -1,8 +1,8 @@
 use std::{path::PathBuf, sync::Arc};
 
 use awm_core::{
-    task_inventory, workflow_context_fields, ArtifactFile, CleanupSafety, FileOrigin,
-    TaskInventory, TaskSummary,
+    bounded_workflow_context, task_inventory, task_overview_file, ArtifactFile, CleanupSafety,
+    FileOrigin, TaskInventory, TaskSummary,
 };
 use gpui::{
     div, prelude::FluentBuilder as _, ClipboardItem, Context, FontWeight, InteractiveElement as _,
@@ -19,7 +19,7 @@ use gpui_component::{
 use serde_json::{Map, Value};
 
 use crate::{
-    preview::{current_file, exact_path, overview_file, FilePreview, PreviewContent},
+    preview::{exact_path, FilePreview, PreviewContent, PREVIEW_LIMIT},
     workspace_view::{chip, format_bytes, status_color, status_label},
 };
 
@@ -33,17 +33,12 @@ struct DetailSnapshot {
 
 impl DetailSnapshot {
     fn load(task: &TaskSummary) -> Self {
-        let standalone_workflow = task.trace_dir.is_none();
-        let overview_file = if standalone_workflow {
-            overview_file(FileOrigin::Workflow, "context.md")
-        } else {
-            overview_file(FileOrigin::Trace, "README.md")
-        };
-        let (workflow_fields, workflow_warning) = if standalone_workflow {
-            workflow_details(task)
-        } else {
-            (Map::new(), None)
-        };
+        let overview_file = task_overview_file(task);
+        let (workflow_fields, workflow_warning) =
+            match bounded_workflow_context(task, PREVIEW_LIMIT) {
+                Ok(fields) => (fields.unwrap_or_default(), None),
+                Err(warning) => (Map::new(), Some(warning)),
+            };
         Self {
             inventory: task_inventory(task),
             overview: FilePreview::report(task, &overview_file),
@@ -52,25 +47,6 @@ impl DetailSnapshot {
             workflow_warning,
         }
     }
-}
-
-fn workflow_details(task: &TaskSummary) -> (Map<String, Value>, Option<&'static str>) {
-    let record = FilePreview::read(task, &overview_file(FileOrigin::Workflow, "task.json"));
-    if record.truncated {
-        return (Map::new(), Some("task.json exceeds the overview limit"));
-    }
-    if let PreviewContent::Text(text) = record.content {
-        if let Some(fields) = serde_json::from_str(&text)
-            .ok()
-            .and_then(workflow_context_fields)
-        {
-            return (fields, None);
-        }
-    }
-    (
-        Map::new(),
-        Some("Could not read Workflow Record fields from task.json"),
-    )
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -203,7 +179,7 @@ impl DetailView {
     }
 
     fn open_file(&mut self, file: &ArtifactFile, cx: &mut Context<Self>) {
-        let path = self.task.as_ref().and_then(|task| current_file(task, file));
+        let path = self.task.as_ref().and_then(|task| file.current_path(task));
         self.action_notice = if let Some(path) = path {
             cx.open_with_system(&path);
             None
@@ -621,5 +597,47 @@ mod tests {
         assert_eq!(markdown.as_ref(), "# Workflow context");
         assert_eq!(detail.workflow_fields["goal"], "Ship the report");
         assert!(!detail.workflow_fields.contains_key("internal"));
+    }
+
+    #[test]
+    fn standalone_workflow_overview_bounds_metadata_while_cli_reads_it_in_full() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let id = "TASK-20261123-100000-a12345fedcba";
+        let workflow = root.join("tasks/2026").join(id);
+        fs::create_dir_all(&workflow).unwrap();
+        let record = workflow.join("task.json");
+        let json = format!(r#"{{"id":"{id}","goal":"Ship the report","status":"pending"}}"#);
+        fs::write(&record, &json).unwrap();
+        let scan = scan_workspace(&Workspace {
+            data_root: Some(root),
+            ..Workspace::default()
+        });
+        let task = &scan.tasks[0];
+
+        let padded_record = format!("{json}{}", " ".repeat(crate::preview::PREVIEW_LIMIT));
+        fs::write(&record, &padded_record).unwrap();
+        let detail = DetailSnapshot::load(task);
+        assert!(detail.workflow_fields.is_empty());
+        assert_eq!(
+            detail.workflow_warning,
+            Some("task.json exceeds the overview limit")
+        );
+        assert_eq!(
+            awm_core::task_context(task).workflow_fields.unwrap()["goal"],
+            "Ship the report"
+        );
+
+        #[cfg(unix)]
+        {
+            let replacement = workflow.join("replacement.json");
+            fs::remove_file(&record).unwrap();
+            fs::write(&replacement, &json).unwrap();
+            std::os::unix::fs::symlink(replacement, record).unwrap();
+            let detail = DetailSnapshot::load(task);
+            assert!(detail.workflow_fields.is_empty());
+            assert!(detail.workflow_warning.is_some());
+            assert!(awm_core::task_context(task).workflow_fields.is_none());
+        }
     }
 }

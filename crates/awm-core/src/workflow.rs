@@ -1,9 +1,13 @@
 use crate::files::{directory_usage, visible_directories};
+use crate::scratch::{reclaimable_bytes, reclaimable_name, workflow_scratch_roots};
+use crate::timestamp::Timestamp;
 use crate::{TaskSource, TaskStatus, TaskSummary};
-use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use chrono::NaiveDate;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+pub(crate) const RECORD_FILE: &str = "task.json";
 
 pub(crate) struct ScannedWorkflow {
     pub task: TaskSummary,
@@ -39,10 +43,7 @@ pub(crate) fn scan_workflow_records(
 fn scan_record(path: &Path, year: &str) -> Result<ScannedWorkflow, String> {
     let record = read_record(path)?;
     let id = field(&record, "id")
-        .filter(|id| {
-            id.strip_prefix("TASK-")
-                .is_some_and(|suffix| !suffix.is_empty())
-        })
+        .filter(|id| is_record_id(id))
         .ok_or("Missing or invalid Workflow Record ID in task.json")?;
     let mut warnings = Vec::new();
     let created_at = parsed_timestamp(&record, "created_at", &mut warnings);
@@ -69,10 +70,9 @@ fn scan_record(path: &Path, year: &str) -> Result<ScannedWorkflow, String> {
     }
     let raw_bytes = directory_usage(&path.join("input"), &mut warnings).bytes;
     let output = directory_usage(&path.join("output"), &mut warnings);
-    let tmp_bytes = visible_directories(&path.join("runs"), &mut warnings)
-        .iter()
-        .fold(0u64, |bytes, run| {
-            bytes.saturating_add(directory_usage(&run.join("scratch"), &mut warnings).bytes)
+    let tmp_bytes = workflow_scratch_roots(path, &mut warnings, reclaimable_name)
+        .fold(0u64, |bytes, root| {
+            bytes.saturating_add(reclaimable_bytes(&root, &mut warnings))
         });
     let task = TaskSummary {
         id: id.to_owned(),
@@ -105,13 +105,17 @@ fn scan_record(path: &Path, year: &str) -> Result<ScannedWorkflow, String> {
 }
 
 pub(crate) fn read_record(path: &Path) -> Result<Value, String> {
-    let metadata_path = path.join("task.json");
+    let metadata_path = path.join(RECORD_FILE);
     if !fs::symlink_metadata(&metadata_path).is_ok_and(|metadata| metadata.is_file()) {
         return Err("task.json is missing or is not a regular file".into());
     }
     let contents = fs::read_to_string(metadata_path)
         .map_err(|error| format!("Cannot read task.json: {error}"))?;
-    serde_json::from_str(&contents).map_err(|error| format!("Invalid task.json: {error}"))
+    parse_record(&contents)
+}
+
+pub(crate) fn parse_record(contents: &str) -> Result<Value, String> {
+    serde_json::from_str(contents).map_err(|error| format!("Invalid task.json: {error}"))
 }
 
 fn field<'a>(record: &'a Value, key: &str) -> Option<&'a str> {
@@ -124,12 +128,34 @@ fn field<'a>(record: &'a Value, key: &str) -> Option<&'a str> {
 
 fn parsed_timestamp(record: &Value, key: &str, warnings: &mut Vec<String>) -> Option<String> {
     let value = field(record, key)?;
-    let iso = value.replace(' ', "T");
-    if DateTime::parse_from_rfc3339(value).is_ok()
-        || NaiveDateTime::parse_from_str(&iso, "%Y-%m-%dT%H:%M:%S%.f").is_ok()
-    {
-        return Some(iso);
+    if Timestamp::parse(value).is_some() {
+        return Some(value.replace(' ', "T"));
     }
     warnings.push(format!("Invalid {key} in task.json: {value:?}"));
     None
+}
+
+pub(crate) fn find_record_id(reference: &str) -> Option<&str> {
+    reference
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '-')
+        .find(|word| is_record_id(word))
+}
+
+fn is_record_id(value: &str) -> bool {
+    let mut parts = value.split('-');
+    let (Some("TASK"), Some(date), Some(time), Some(suffix), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    date.len() == 8
+        && date.bytes().all(|byte| byte.is_ascii_digit())
+        && time.len() == 6
+        && time.bytes().all(|byte| byte.is_ascii_digit())
+        && suffix.len() == 12
+        && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
 }

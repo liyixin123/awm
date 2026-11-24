@@ -1,8 +1,10 @@
-use crate::files::{existing_directory, visible_directories, visit_files};
+use crate::files::{existing_directory, open_file, visit_files};
+use crate::scratch::{trace_scratch_root, workflow_scratch_roots};
 use crate::TaskSummary;
 use chrono::{DateTime, Utc};
 use serde::{Serialize, Serializer};
-use std::fs;
+use std::fs::{self, File};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -33,6 +35,16 @@ pub struct ArtifactFile {
 }
 
 impl ArtifactFile {
+    pub(crate) fn named(origin: FileOrigin, name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            relative_path: PathBuf::from(name),
+            size_bytes: 0,
+            modified_at: None,
+            origin,
+        }
+    }
+
     /// Resolves a current regular file inside its origin without following symlinks.
     pub fn absolute_path(&self, task: &TaskSummary) -> Option<PathBuf> {
         let mut path = std::path::absolute(match self.origin {
@@ -51,6 +63,27 @@ impl ArtifactFile {
             }
         }
         None
+    }
+
+    /// Resolves a regular file and rejects symlinks through the Workspace root.
+    pub fn current_path(&self, task: &TaskSummary) -> Option<PathBuf> {
+        let path = self.absolute_path(task)?;
+        (path.canonicalize().ok()? == path).then_some(path)
+    }
+
+    /// Opens a current regular file, resisting symlink replacement during the open on Unix.
+    pub fn open_current(&self, task: &TaskSummary) -> io::Result<File> {
+        let path = self
+            .current_path(task)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "File is unavailable"))?;
+        let file = open_file(&path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Expected a regular file",
+            ));
+        }
+        Ok(file)
     }
 }
 
@@ -73,7 +106,6 @@ pub fn task_inventory(task: &TaskSummary) -> TaskInventory {
         for (directory, files) in [
             ("final", &mut inventory.final_deliverables),
             ("raw", &mut inventory.raw_inputs),
-            ("tmp", &mut inventory.temporary_artifacts),
         ] {
             append_files(
                 trace,
@@ -83,6 +115,13 @@ pub fn task_inventory(task: &TaskSummary) -> TaskInventory {
                 &mut inventory.warnings,
             );
         }
+        append_files(
+            trace,
+            &trace_scratch_root(trace),
+            FileOrigin::Trace,
+            &mut inventory.temporary_artifacts,
+            &mut inventory.warnings,
+        );
     }
     if let Some(workflow) = task
         .workflow_dir
@@ -101,10 +140,10 @@ pub fn task_inventory(task: &TaskSummary) -> TaskInventory {
                 &mut inventory.warnings,
             );
         }
-        for run in visible_directories(&workflow.join("runs"), &mut inventory.warnings) {
+        for root in workflow_scratch_roots(workflow, &mut inventory.warnings, |_| true) {
             append_files(
                 workflow,
-                &run.join("scratch"),
+                &root,
                 FileOrigin::Workflow,
                 &mut inventory.temporary_artifacts,
                 &mut inventory.warnings,

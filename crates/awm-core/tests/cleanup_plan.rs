@@ -202,6 +202,8 @@ fn task_inventory_classification_uses_linked_status_and_excludes_protected_paths
     let draft = write(&trace, "tmp/draft.txt", "draft");
     let stage = write(&workflow, "runs/latest/scratch/stage.txt", "stage");
     let protected = write(&workflow, "runs/latest/scratch/raw/input.txt", "keep");
+    let protected_run = write(&workflow, "runs/RAW/scratch/work.txt", "keep");
+    let protected_trace = write(&trace, "tmp/nested/README.MD", "keep");
     let outside = write(&workflow, "runs/latest/notes.txt", "keep");
     let workspace = Workspace {
         trace_root: Some(trace_root),
@@ -219,7 +221,11 @@ fn task_inventory_classification_uses_linked_status_and_excludes_protected_paths
         task.cleanup_safety(&stage),
         Some(CleanupSafety::ReviewRequired)
     );
+    assert_eq!(task.tmp_bytes, 10);
+    assert_eq!(awm_core::task_inventory(task).temporary_artifacts.len(), 5);
     assert_eq!(task.cleanup_safety(&protected), None);
+    assert_eq!(task.cleanup_safety(&protected_run), None);
+    assert_eq!(task.cleanup_safety(&protected_trace), None);
     assert_eq!(task.cleanup_safety(&outside), None);
     assert_eq!(
         task.cleanup_safety(&trace.join("tmp/../raw/input.txt")),

@@ -1,10 +1,10 @@
 use std::{
     fs::File,
     io::{self, Read},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
-use awm_core::{ArtifactFile, FileOrigin, TaskSummary};
+use awm_core::{ArtifactFile, TaskSummary};
 use gpui::SharedString;
 
 pub const PREVIEW_LIMIT: usize = 1_000_000;
@@ -32,30 +32,18 @@ impl FilePreview {
     }
 
     pub fn read(task: &TaskSummary, artifact: &ArtifactFile) -> Self {
-        let Some(path) = current_file(task, artifact) else {
-            return Self {
+        artifact
+            .open_current(task)
+            .and_then(|file| Self::from_file(file, &artifact.relative_path))
+            .unwrap_or(Self {
                 size_bytes: artifact.size_bytes,
                 truncated: false,
                 content: PreviewContent::Unavailable,
-            };
-        };
-        Self::from_path(&path).unwrap_or(Self {
-            size_bytes: artifact.size_bytes,
-            truncated: false,
-            content: PreviewContent::Unavailable,
-        })
+            })
     }
 
-    fn from_path(path: &Path) -> io::Result<Self> {
-        let file = open_file(path)?;
+    fn from_file(file: File, path: &Path) -> io::Result<Self> {
         let metadata = file.metadata()?;
-        if !metadata.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Expected a regular file",
-            ));
-        }
-
         let mut size_bytes = metadata.len();
         let mut truncated = false;
         let extension = path.extension().and_then(|value| value.to_str());
@@ -97,59 +85,9 @@ impl FilePreview {
     }
 }
 
-pub fn current_file(task: &TaskSummary, artifact: &ArtifactFile) -> Option<PathBuf> {
-    let path = artifact.absolute_path(task)?;
-    exact_path(&path).then_some(path)
-}
-
-pub fn overview_file(origin: FileOrigin, name: &str) -> ArtifactFile {
-    ArtifactFile {
-        name: name.to_owned(),
-        relative_path: PathBuf::from(name),
-        size_bytes: 0,
-        modified_at: None,
-        origin,
-    }
-}
-
 /// Workspace discovery canonicalizes the roots. Reject paths that now cross a symlink.
 pub fn exact_path(path: &Path) -> bool {
     path.canonicalize().is_ok_and(|resolved| resolved == path)
-}
-
-#[cfg(unix)]
-fn open_file(path: &Path) -> io::Result<File> {
-    use rustix::fs::{open, openat, Mode, OFlags};
-    use std::path::Component;
-
-    let directory = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut components = path.components().peekable();
-    if components.next() != Some(Component::RootDir) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Expected an absolute path",
-        ));
-    }
-
-    // Open each component relative to the previous descriptor so replacing an
-    // ancestor with a symlink after path validation cannot redirect the read.
-    let mut parent = open("/", directory, Mode::empty())?;
-    while let Some(Component::Normal(name)) = components.next() {
-        if components.peek().is_none() {
-            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-            return Ok(openat(&parent, name, flags, Mode::empty())?.into());
-        }
-        parent = openat(&parent, name, directory, Mode::empty())?;
-    }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "Expected a file path",
-    ))
-}
-
-#[cfg(not(unix))]
-fn open_file(path: &Path) -> io::Result<File> {
-    File::open(path)
 }
 
 fn plain_text_document(text: &str) -> String {
@@ -230,6 +168,6 @@ mod tests {
             FilePreview::report(task, artifact).content,
             PreviewContent::Unavailable
         ));
-        assert_eq!(super::current_file(task, artifact), None);
+        assert_eq!(artifact.current_path(task), None);
     }
 }
