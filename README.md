@@ -13,6 +13,7 @@
 ```text
 awm/
 ├── Cargo.toml                  # Cargo Workspace 根配置
+├── justfile                    # 跨平台开发命令
 ├── README.md                   # 项目说明与导航
 ├── docs/
 │   └── v1-design.md            # V1 详细设计说明书与待核对清单
@@ -21,6 +22,24 @@ awm/
     ├── awm-cli/                # CLI 入口（给 Agent 与终端，全命令支持 --json）
     └── awm-gui/                # 原生桌面应用（GPUI + gpui-component），直接依赖 awm-core
 ```
+
+## 开发命令
+
+在 macOS、Linux 或 Windows 上安装 Rust 和 `just`（`cargo install just --locked`）。如果通过 `rustup` 安装 Rust，可用 `rustup component add rustfmt clippy` 补齐格式化和 lint 所需组件。Windows 上还需要 PowerShell 7（`pwsh.exe`）。
+
+在仓库根目录运行 `just` 查看全部命令。
+
+| 命令 | 用途 |
+| --- | --- |
+| `just build` / `just build-release` | 构建整个 workspace 的调试版 / 发布版 |
+| `just check` / `just lint` | 检查所有 Cargo target / 运行 Clippy |
+| `just test` / `just test-core-cli` | 运行全部测试 / 只测试 Core 和 CLI |
+| `just fmt` / `just fmt-check` | 格式化 / 检查格式 |
+| `just verify` | 依次检查格式、运行 Clippy 和全部测试 |
+| `just cli-help` / `just run-gui` | 查看 CLI 帮助 / 启动桌面应用 |
+| `just clean` | 清理 Cargo 构建产物 |
+
+涉及 GUI 的命令需要当前平台的 GPUI 系统依赖，启动桌面应用还需要图形会话。只开发 Core 或 CLI 时可直接运行 `just test-core-cli`。要用 CLI 查看任务列表的 JSON 输出，运行 `cargo run --locked -p awm-cli -- list --json`。
 
 ## 演进路线
 

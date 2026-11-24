@@ -1,0 +1,52 @@
+set windows-shell := ["pwsh.exe", "-NoLogo", "-NoProfile", "-Command"]
+
+# List available recipes.
+default:
+    @just --list
+
+# Build the entire workspace in debug mode.
+build:
+    cargo build --workspace --locked
+
+# Build the entire workspace in release mode.
+build-release:
+    cargo build --workspace --release --locked
+
+# Type-check all workspace targets.
+check:
+    cargo check --workspace --all-targets --locked
+
+# Run the entire workspace test suite.
+test:
+    cargo test --workspace --locked
+
+# Test Core and CLI without building the GUI.
+test-core-cli:
+    cargo test --package awm-core --package awm-cli --locked
+
+# Format Rust code throughout the workspace.
+fmt:
+    cargo fmt --all
+
+# Check Rust formatting.
+fmt-check:
+    cargo fmt --all -- --check
+
+# Run Clippy for all workspace targets.
+lint:
+    cargo clippy --workspace --all-targets --locked
+
+# Check formatting, run Clippy, and run tests.
+verify: fmt-check lint test
+
+# Show the CLI commands and options.
+cli-help:
+    cargo run --package awm-cli --locked -- --help
+
+# Launch the desktop app.
+run-gui:
+    cargo run --package awm-gui --locked
+
+# Remove Cargo build artifacts.
+clean:
+    cargo clean
