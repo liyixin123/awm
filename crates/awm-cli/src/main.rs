@@ -17,12 +17,6 @@ struct Cli {
     /// Repository containing the date-organized tasks directory
     #[arg(long, global = true)]
     workspace: Option<PathBuf>,
-    /// Runtime directory containing Workflow Records
-    #[arg(long, global = true)]
-    data_root: Option<PathBuf>,
-    /// Path to workspace.json
-    #[arg(long, global = true)]
-    config: Option<PathBuf>,
     /// Output machine-readable JSON
     #[arg(long, global = true)]
     json: bool,
@@ -114,8 +108,6 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let workspace = match Workspace::discover(&WorkspaceOptions {
         workspace: cli.workspace,
-        data_root: cli.data_root,
-        config: cli.config,
     }) {
         Ok(workspace) => workspace,
         Err(error) => return workspace_error(&error, cli.json),

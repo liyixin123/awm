@@ -6,6 +6,7 @@ use gpui_component::Root;
 mod detail_view;
 mod preview;
 mod shell;
+mod workspace_dialog;
 mod workspace_view;
 
 use workspace_view::{RefreshWorkspace, WorkspaceView};

@@ -58,22 +58,15 @@ pub struct CleanupPlan {
 
 pub fn cleanup_plan(workspace: &Workspace, options: &CleanupOptions) -> CleanupPlan {
     let mut plan = CleanupPlan::default();
-    let workspace = Workspace {
-        // Workspace discovery resolves a configured root. A directly supplied
-        // Data Root must itself be a directory before we join paths beneath it.
-        data_root: workspace
-            .data_root
-            .clone()
-            .filter(|path| existing_directory(path, &mut plan.warnings)),
-        trace_root: workspace.trace_root.clone(),
-        ..Workspace::default()
-    };
-    let scan = scan_workspace(&workspace);
+    let scan = scan_workspace(workspace);
     plan.warnings.extend(scan.warnings);
 
-    if let Some(data_root) = &workspace.data_root {
+    if let Some(root) = workspace
+        .repo_root()
+        .filter(|path| existing_directory(path, &mut plan.warnings))
+    {
         for name in GLOBAL_SCRATCH {
-            plan.add_directory(&data_root.join(name), None, options.min_bytes);
+            plan.add_directory(&root.join(name), None, options.min_bytes);
         }
     }
     plan.add_tasks(&scan.tasks, options);

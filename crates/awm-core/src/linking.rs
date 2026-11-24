@@ -21,7 +21,7 @@ pub(crate) fn link_tasks(
     let trace_dirs = index_paths(traces.iter().map(|trace| &trace.task.trace_dir));
     let mut traces_to_workflows = vec![BTreeSet::new(); traces.len()];
     let mut dangling = vec![false; traces.len()];
-    let workflow_root = workspace.data_root.as_ref().map(|root| root.join("tasks"));
+    let workflow_root = workspace.trace_root.as_deref();
     for (index, trace) in traces.iter_mut().enumerate() {
         let Some(reference) = &trace.task.workflow_reference else {
             continue;
@@ -31,8 +31,8 @@ pub(crate) fn link_tasks(
             Path::new(reference),
             [
                 trace.task.trace_dir.as_deref(),
-                workspace.data_root.as_deref(),
-                workflow_root.as_deref(),
+                workspace.repo_root(),
+                workflow_root,
             ],
             &workflow_dirs,
         ));
@@ -167,20 +167,22 @@ fn resolve_paths<const N: usize>(
         .collect()
 }
 
-fn merge(trace: ScannedTrace, mut workflow: ScannedWorkflow) -> TaskSummary {
+pub(crate) fn merge(trace: ScannedTrace, mut workflow: ScannedWorkflow) -> TaskSummary {
     let mut task = trace.task;
-    let trace_is_newer = task
-        .updated_at
-        .as_deref()
-        .and_then(Timestamp::parse)
-        .zip(
-            workflow
-                .task
-                .updated_at
-                .as_deref()
-                .and_then(Timestamp::parse),
-        )
-        .is_some_and(|(trace, workflow)| trace.is_later_than(&workflow));
+    let colocated = task.trace_dir == workflow.task.workflow_dir;
+    let trace_is_newer = !colocated
+        && task
+            .updated_at
+            .as_deref()
+            .and_then(Timestamp::parse)
+            .zip(
+                workflow
+                    .task
+                    .updated_at
+                    .as_deref()
+                    .and_then(Timestamp::parse),
+            )
+            .is_some_and(|(trace, workflow)| trace.is_later_than(&workflow));
     if task.status != workflow.task.status {
         task.warnings.push(format!(
             "Task Status conflict: Trace status {:?}, Workflow Record status {:?}",
@@ -189,6 +191,9 @@ fn merge(trace: ScannedTrace, mut workflow: ScannedWorkflow) -> TaskSummary {
         if !trace_is_newer {
             task.status = workflow.task.status;
         }
+    }
+    if colocated {
+        task.title = workflow.task.title;
     }
     task.id = workflow.task.id;
     task.source = TaskSource::Linked;

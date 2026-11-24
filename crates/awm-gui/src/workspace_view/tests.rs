@@ -54,7 +54,7 @@ fn reloading_workspace_keeps_filters_and_updates_the_selected_task() {
     let workflow_id = "TASK-20261124-090000-a12345fedcba";
     write_file(
         root,
-        &format!("data/tasks/2026/{workflow_id}/task.json"),
+        &format!("workspace/tasks/2026/{workflow_id}/task.json"),
         &format!(r#"{{"id":"{workflow_id}","title":"Release notes","status":"pending"}}"#),
     );
     reload(&mut shell, &options);
@@ -116,13 +116,9 @@ fn invalid_trace_repository_is_reported_as_a_load_error() {
 
 fn workspace_options(root: &Path) -> WorkspaceOptions {
     let workspace = root.join("workspace");
-    let data_root = root.join("data");
     fs::create_dir_all(workspace.join("tasks")).unwrap();
-    fs::create_dir_all(data_root.join("tasks")).unwrap();
     WorkspaceOptions {
         workspace: Some(workspace),
-        data_root: Some(data_root),
-        config: None,
     }
 }
 

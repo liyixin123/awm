@@ -2,14 +2,14 @@
 //!
 //! 职责：
 //! - 定位 agent-workspace 仓库目录与仓库外运行数据目录
-//! - 扫描并解析仓库内留痕（tasks/YYYY-MM-DD/<name>/）与仓库外工作流记录
+//! - 扫描同一日期任务目录内的留痕与工作流记录（tasks/YYYY-MM-DD/<name>/）
 //! - 提供统一的筛选、统计与只读清理候选计算，供 awm-cli 与 awm-gui 共同复用
 //!
 //! 详细设计见 `docs/v1-design.md`。
 
 mod workspace;
 
-pub use workspace::{Workspace, WorkspaceError, WorkspaceOptions};
+pub use workspace::{Workspace, WorkspaceConfig, WorkspaceError, WorkspaceOptions};
 
 mod cleanup;
 mod detail;

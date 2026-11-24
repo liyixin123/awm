@@ -1,6 +1,6 @@
 # Filesystem as Single Source of Truth
 
-AWM scans the local Trace Root and Data Root directly on demand without maintaining a primary database (such as SQLite) or background file-watching index.
+AWM scans the local Workspace task directories directly on demand without maintaining a primary database (such as SQLite) or background file-watching index.
 
 ## Considered Options
 

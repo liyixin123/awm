@@ -16,11 +16,11 @@ pub(crate) struct ScannedWorkflow {
 }
 
 pub(crate) fn scan_workflow_records(
-    data_root: &Path,
+    trace_root: &Path,
     warnings: &mut Vec<String>,
 ) -> Vec<ScannedWorkflow> {
     let mut tasks = Vec::new();
-    for year_dir in visible_directories(&data_root.join("tasks"), warnings) {
+    for year_dir in visible_directories(trace_root, warnings) {
         let Some(year) = year_dir.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
@@ -40,25 +40,29 @@ pub(crate) fn scan_workflow_records(
     tasks
 }
 
-fn scan_record(path: &Path, year: &str) -> Result<ScannedWorkflow, String> {
+pub(crate) fn scan_record(path: &Path, date_hint: &str) -> Result<ScannedWorkflow, String> {
     let record = read_record(path)?;
     let id = field(&record, "id")
-        .filter(|id| is_record_id(id))
+        .filter(|id| is_record_id(id) || (date_hint.len() == 10 && !id.starts_with("TASK-")))
         .ok_or("Missing or invalid Workflow Record ID in task.json")?;
     let mut warnings = Vec::new();
     let created_at = parsed_timestamp(&record, "created_at", &mut warnings);
     let updated_at = parsed_timestamp(&record, "updated_at", &mut warnings);
-    let date = created_at
-        .as_deref()
-        .or(updated_at.as_deref())
-        .and_then(|value| value.get(..10))
-        .map(str::to_owned)
-        .or_else(|| {
-            NaiveDate::parse_from_str(id.split('-').nth(1)?, "%Y%m%d")
-                .ok()
-                .map(|date| date.to_string())
-        })
-        .unwrap_or_else(|| format!("{year}-01-01"));
+    let date = if date_hint.len() == 10 {
+        date_hint.to_owned()
+    } else {
+        created_at
+            .as_deref()
+            .or(updated_at.as_deref())
+            .and_then(|value| value.get(..10))
+            .map(str::to_owned)
+            .or_else(|| {
+                NaiveDate::parse_from_str(id.split('-').nth(1)?, "%Y%m%d")
+                    .ok()
+                    .map(|date| date.to_string())
+            })
+            .unwrap_or_else(|| format!("{date_hint}-01-01"))
+    };
     let original_status = field(&record, "status").unwrap_or_default();
     let status = TaskStatus::parse(original_status);
     if original_status.is_empty() {

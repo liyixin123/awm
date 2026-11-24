@@ -11,7 +11,6 @@ impl WorkspaceFixture {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("tasks")).unwrap();
-        fs::create_dir(root.path().join("data")).unwrap();
         Self { root }
     }
 
@@ -24,7 +23,7 @@ impl WorkspaceFixture {
     fn show(&self, target: impl AsRef<Path>, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_awm"))
             .current_dir(self.root.path())
-            .args(["--workspace", ".", "--data-root", "data", "show"])
+            .args(["--workspace", ".", "show"])
             .args(args)
             .arg("--")
             .arg(target.as_ref())
@@ -106,7 +105,7 @@ fn reports_ambiguous_and_missing_targets_in_both_formats() {
 fn shows_linked_task_metadata_and_origin_annotated_files_with_optional_readme() {
     let workspace = WorkspaceFixture::new();
     let id = "TASK-20261004-120000-a12345fedcba";
-    let workflow = format!("data/tasks/2026/{id}");
+    let workflow = format!("tasks/2026/{id}");
     let readme = format!(
         "# Task Title\n- **Date**: 2026-10-04\n- **Status**: completed\n- **Workflow Record**: {id}\n\n## Notes\n\nLinked Task body.\n"
     );
@@ -133,7 +132,10 @@ fn shows_linked_task_metadata_and_origin_annotated_files_with_optional_readme() 
         (&files[1], "workflow", "output/report.md", 8),
     ] {
         assert_eq!(file["name"], "report.md");
-        assert_eq!(file["relative_path"], path);
+        assert_eq!(
+            Path::new(file["relative_path"].as_str().unwrap()),
+            Path::new(path)
+        );
         assert_eq!(file["origin"], origin);
         assert_eq!(file["size_bytes"], bytes);
         assert!(file["modified_at"].is_string());
@@ -152,11 +154,16 @@ fn shows_linked_task_metadata_and_origin_annotated_files_with_optional_readme() 
         "Final deliverables",
         "[trace]",
         "[workflow]",
-        "final/report.md",
-        "output/report.md",
         "Linked Task body.",
     ] {
         assert!(human.contains(text), "{human}");
+    }
+    for path in ["final/report.md", "output/report.md"] {
+        let native = path.replace('/', std::path::MAIN_SEPARATOR_STR);
+        assert!(
+            human.contains(&native.escape_debug().to_string()),
+            "{human}"
+        );
     }
 }
 
@@ -164,7 +171,7 @@ fn shows_linked_task_metadata_and_origin_annotated_files_with_optional_readme() 
 fn shows_workflow_context_and_key_task_json_fields_when_requested() {
     let workspace = WorkspaceFixture::new();
     let id = "TASK-20261004-120000-a12345fedcba";
-    let workflow = format!("data/tasks/2026/{id}");
+    let workflow = format!("tasks/2026/{id}");
     workspace.write(
         &format!("{workflow}/task.json"),
         &serde_json::json!({

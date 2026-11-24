@@ -14,7 +14,7 @@ fn cleanup_plan_reports_candidates_and_reasons_without_changing_files() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
     let trace = root.join("repo/tasks/2026-10-04/current");
-    let data = root.join("data");
+    let data = root.join("repo");
     write(
         &trace,
         "README.md",
@@ -36,8 +36,6 @@ fn cleanup_plan_reports_candidates_and_reasons_without_changing_files() {
             "--workspace",
         ])
         .arg(root.join("repo"))
-        .arg("--data-root")
-        .arg(&data)
         .env_remove("AGENT_WORKSPACE_CONFIG");
 
     let output = command.output().unwrap();
@@ -70,8 +68,8 @@ fn cleanup_plan_reports_candidates_and_reasons_without_changing_files() {
     let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(envelope["schema_version"], 1);
     assert_eq!(
-        envelope["workspace"]["data_root"],
-        serde_json::json!(data.canonicalize().unwrap())
+        envelope["workspace"]["trace_root"],
+        serde_json::json!(data.join("tasks").canonicalize().unwrap())
     );
     assert_eq!(envelope["warnings"], serde_json::json!([]));
     assert_eq!(envelope["data"]["total_reclaimable_bytes"], 12);

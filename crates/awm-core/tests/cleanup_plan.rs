@@ -12,8 +12,8 @@ fn write(root: &Path, relative: &str, contents: &str) -> PathBuf {
 #[test]
 fn default_plan_lists_only_finished_task_and_global_scratch_files() {
     let fixture = tempfile::tempdir().unwrap();
-    let trace_root = fixture.path().join("trace");
-    let data_root = fixture.path().join("data");
+    let trace_root = fixture.path().join("tasks");
+    let repo = fixture.path().to_owned();
     for (name, status) in [
         ("completed", "completed"),
         ("archived", "archived"),
@@ -30,11 +30,10 @@ fn default_plan_lists_only_finished_task_and_global_scratch_files() {
         );
         write(&task, "tmp/draft.txt", "draft");
     }
-    let cache = write(&data_root, "cache/download", "zip");
-    let tmp = write(&data_root, "tmp/staging", "a");
+    let cache = write(&repo, "cache/download", "zip");
+    let tmp = write(&repo, "tmp/staging", "a");
     let workspace = Workspace {
         trace_root: Some(trace_root.clone()),
-        data_root: Some(data_root),
         ..Workspace::default()
     };
 
@@ -48,7 +47,6 @@ fn default_plan_lists_only_finished_task_and_global_scratch_files() {
         entries,
         [
             (cache, 3, CleanupSafety::Safe),
-            (tmp, 1, CleanupSafety::Safe),
             (
                 trace_root.join("2026-10-04/archived/tmp/draft.txt"),
                 5,
@@ -59,6 +57,7 @@ fn default_plan_lists_only_finished_task_and_global_scratch_files() {
                 5,
                 CleanupSafety::Safe
             ),
+            (tmp, 1, CleanupSafety::Safe),
         ]
     );
     assert_eq!(plan.total_reclaimable_bytes, 14);
@@ -67,11 +66,11 @@ fn default_plan_lists_only_finished_task_and_global_scratch_files() {
 #[test]
 fn excludes_protected_names_and_paths_outside_the_whitelist() {
     let fixture = tempfile::tempdir().unwrap();
-    let trace_root = fixture.path().join("trace");
+    let trace_root = fixture.path().join("tasks");
     let trace = trace_root.join("2026-10-04/complete");
-    let data_root = fixture.path().join("data");
+    let repo = fixture.path().to_owned();
     let id = "TASK-20261004-080000-123456abcdef";
-    let workflow = data_root.join("tasks/2026").join(id);
+    let workflow = repo.join("tasks/2026").join(id);
     write(
         &trace,
         "README.md",
@@ -85,8 +84,8 @@ fn excludes_protected_names_and_paths_outside_the_whitelist() {
     for (root, parent) in [
         (&trace, "tmp"),
         (&workflow, "runs/latest/scratch"),
-        (&data_root, "cache/nested"),
-        (&data_root, "tmp"),
+        (&repo, "cache/nested"),
+        (&repo, "tmp"),
     ] {
         for protected in [
             "README.md",
@@ -109,18 +108,17 @@ fn excludes_protected_names_and_paths_outside_the_whitelist() {
         (&workflow, "tmp/other-side.txt"),
         (&workflow, "runs/raw/scratch/file.txt"),
         (&workflow, "runs/latest/logs/scratch/file.txt"),
-        (&data_root, "archives/tmp/file.txt"),
+        (&repo, "archives/tmp/file.txt"),
     ] {
         write(root, archive, "keep");
     }
     let expected = [
-        write(&data_root, "cache/nested/retry", "zip"),
+        write(&repo, "cache/nested/retry", "zip"),
         write(&workflow, "runs/latest/scratch/nested/draft", "draft"),
         write(&trace, "tmp/nested/progress", "partial"),
     ];
     let workspace = Workspace {
         trace_root: Some(trace_root),
-        data_root: Some(data_root),
         ..Workspace::default()
     };
 
@@ -138,8 +136,8 @@ fn excludes_protected_names_and_paths_outside_the_whitelist() {
 #[test]
 fn filters_by_task_month_and_file_size_while_retaining_undated_global_scratch() {
     let fixture = tempfile::tempdir().unwrap();
-    let trace_root = fixture.path().join("trace");
-    let data_root = fixture.path().join("data");
+    let trace_root = fixture.path().join("tasks");
+    let repo = fixture.path().to_owned();
     let earlier = trace_root.join("2026-09-08/archived");
     let current = trace_root.join("2026-10-04/pending");
     for (task, date, status) in [
@@ -154,10 +152,9 @@ fn filters_by_task_month_and_file_size_while_retaining_undated_global_scratch() 
         write(task, "tmp/small", "tiny");
         write(task, "tmp/large", "larger");
     }
-    let cache = write(&data_root, "cache/download", "12345");
+    let cache = write(&repo, "cache/download", "12345");
     let workspace = Workspace {
         trace_root: Some(trace_root),
-        data_root: Some(data_root),
         ..Workspace::default()
     };
 
@@ -188,11 +185,11 @@ fn filters_by_task_month_and_file_size_while_retaining_undated_global_scratch() 
 #[test]
 fn task_inventory_classification_uses_linked_status_and_excludes_protected_paths() {
     let fixture = tempfile::tempdir().unwrap();
-    let trace_root = fixture.path().join("trace");
+    let trace_root = fixture.path().join("tasks");
     let trace = trace_root.join("2026-10-04/example");
-    let data_root = fixture.path().join("data");
+    let repo = fixture.path().to_owned();
     let id = "TASK-20261004-080000-123456abcdef";
-    let workflow = data_root.join("tasks/2026").join(id);
+    let workflow = repo.join("tasks/2026").join(id);
     write(&trace, "README.md", &format!("# Linked\n- **Date**: 2026-10-04\n- **Status**: completed\n- **Workflow Record**: {id}\n"));
     write(
         &workflow,
@@ -207,7 +204,6 @@ fn task_inventory_classification_uses_linked_status_and_excludes_protected_paths
     let outside = write(&workflow, "runs/latest/notes.txt", "keep");
     let workspace = Workspace {
         trace_root: Some(trace_root),
-        data_root: Some(data_root),
         ..Workspace::default()
     };
     let scan = awm_core::scan_workspace(&workspace);
@@ -260,12 +256,12 @@ fn does_not_follow_symlinks_in_scratch_or_at_discovered_directory_boundaries() {
     use std::os::unix::fs::symlink;
 
     let fixture = tempfile::tempdir().unwrap();
-    let trace_root = fixture.path().join("trace");
+    let trace_root = fixture.path().join("tasks");
     let trace = trace_root.join("2026-10-04/completed");
     let outside = fixture.path().join("outside");
-    let data_root = fixture.path().join("data");
+    let repo = fixture.path().to_owned();
     let id = "TASK-20261004-080000-123456abcdef";
-    let workflow = data_root.join("tasks/2026").join(id);
+    let workflow = repo.join("tasks/2026").join(id);
     for root in [&trace, &outside] {
         write(
             root,
@@ -284,18 +280,17 @@ fn does_not_follow_symlinks_in_scratch_or_at_discovered_directory_boundaries() {
     symlink(&external, trace.join("tmp/linked-file")).unwrap();
     symlink(outside.join("tmp"), trace.join("tmp/linked-directory")).unwrap();
     symlink(&outside, trace_root.join("2026-10-04/linked-task")).unwrap();
-    symlink(outside.join("tmp"), data_root.join("cache")).unwrap();
+    symlink(outside.join("tmp"), repo.join("cache")).unwrap();
     let runs = workflow.join("runs");
     fs::create_dir_all(runs.join("real-run")).unwrap();
     symlink(outside.join("runs/run"), runs.join("linked-run")).unwrap();
     symlink(outside.join("tmp"), runs.join("real-run/scratch")).unwrap();
 
     let data_alias = fixture.path().join("data-alias");
-    write(&data_root, "tmp/global", "keep");
-    symlink(&data_root, &data_alias).unwrap();
+    write(&repo, "tmp/global", "keep");
+    symlink(&repo, &data_alias).unwrap();
     let workspace = Workspace {
         trace_root: Some(trace_root),
-        data_root: Some(data_root.clone()),
         ..Workspace::default()
     };
 
@@ -305,10 +300,10 @@ fn does_not_follow_symlinks_in_scratch_or_at_discovered_directory_boundaries() {
             .into_iter()
             .map(|entry| entry.path)
             .collect::<Vec<_>>(),
-        [data_root.join("tmp/global"), allowed]
+        [repo.join("tmp/global"), allowed]
     );
     let alias_only = Workspace {
-        data_root: Some(data_alias),
+        trace_root: Some(data_alias.join("tasks")),
         ..Workspace::default()
     };
     assert!(cleanup_plan(&alias_only, &CleanupOptions::default())

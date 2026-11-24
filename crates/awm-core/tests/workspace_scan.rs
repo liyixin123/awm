@@ -45,7 +45,7 @@ fn scans_standalone_workflow_records_and_counts_their_artifacts() {
     write(&data.path().join("tmp/cache.txt"), "global scratch");
 
     let scan = scan_workspace(&Workspace {
-        data_root: Some(data.path().to_owned()),
+        trace_root: Some(data.path().join("tasks")),
         ..Workspace::default()
     });
     assert!(scan.warnings.is_empty());
@@ -99,7 +99,7 @@ fn rejects_noncanonical_workflow_record_ids() {
     record(data.path(), &format!("2026/{RECORD_ID}"), json!({}));
 
     let scan = scan_workspace(&Workspace {
-        data_root: Some(data.path().to_owned()),
+        trace_root: Some(data.path().join("tasks")),
         ..Workspace::default()
     });
     assert_eq!(scan.tasks.len(), 1);
@@ -123,10 +123,9 @@ fn trace(root: &Path, name: &str, status: &str, updated_at: &str, link: &str) ->
 #[test]
 fn links_trace_to_workflow_id_and_uses_the_newer_status_instant() {
     let data = tempfile::tempdir().unwrap();
-    let traces = tempfile::tempdir().unwrap();
     let workflow = record(data.path(), &format!("2026/{RECORD_ID}"), json!({}));
     let trace = trace(
-        traces.path(),
+        &data.path().join("tasks"),
         "demo",
         "受阻",
         "2026-10-04T03:00:00Z",
@@ -143,8 +142,7 @@ fn links_trace_to_workflow_id_and_uses_the_newer_status_instant() {
         write(&dir.join(file), contents);
     }
     let scan = scan_workspace(&Workspace {
-        trace_root: Some(traces.path().to_owned()),
-        data_root: Some(data.path().to_owned()),
+        trace_root: Some(data.path().join("tasks")),
         ..Workspace::default()
     });
     assert!(scan.warnings.is_empty());
@@ -174,22 +172,20 @@ fn links_trace_to_workflow_id_and_uses_the_newer_status_instant() {
 #[test]
 fn uses_the_newer_local_timestamp_for_conflicting_linked_statuses() {
     let data = tempfile::tempdir().unwrap();
-    let traces = tempfile::tempdir().unwrap();
     record(
         data.path(),
         &format!("2026/{RECORD_ID}"),
         json!({"updated_at": "2026-10-04 10:00:00.100"}),
     );
     trace(
-        traces.path(),
+        &data.path().join("tasks"),
         "local",
         "blocked",
         "2026-10-04 10:00:00.200",
         RECORD_ID,
     );
     let scan = scan_workspace(&Workspace {
-        trace_root: Some(traces.path().to_owned()),
-        data_root: Some(data.path().to_owned()),
+        trace_root: Some(data.path().join("tasks")),
         ..Workspace::default()
     });
     assert_eq!(scan.tasks.len(), 1);
@@ -204,7 +200,6 @@ fn uses_the_newer_local_timestamp_for_conflicting_linked_statuses() {
 #[test]
 fn links_path_references_in_either_direction_and_falls_back_to_workflow_status() {
     let data = tempfile::tempdir().unwrap();
-    let traces = tempfile::tempdir().unwrap();
     let by_path_id = "TASK-20261004-020000-0123456789ab";
     let by_path = record(
         data.path(),
@@ -212,14 +207,14 @@ fn links_path_references_in_either_direction_and_falls_back_to_workflow_status()
         json!({"id": by_path_id}),
     );
     trace(
-        traces.path(),
+        &data.path().join("tasks"),
         "forward",
         "blocked",
         "2026-10-04T03:00:00Z",
         &format!("[record]({})", by_path.display()),
     );
     let reverse = trace(
-        traces.path(),
+        &data.path().join("tasks"),
         "reverse",
         "blocked",
         "2026-10-04T03:00:00",
@@ -231,8 +226,7 @@ fn links_path_references_in_either_direction_and_falls_back_to_workflow_status()
         json!({"trace_path": "2026-10-04/./reverse"}),
     );
     let scan = scan_workspace(&Workspace {
-        trace_root: Some(traces.path().to_owned()),
-        data_root: Some(data.path().to_owned()),
+        trace_root: Some(data.path().join("tasks")),
         ..Workspace::default()
     });
     assert_eq!(scan.tasks.len(), 2);
@@ -260,7 +254,6 @@ fn links_path_references_in_either_direction_and_falls_back_to_workflow_status()
 #[test]
 fn keeps_dangling_and_duplicate_links_separate_without_warning_for_unlinked_values() {
     let data = tempfile::tempdir().unwrap();
-    let traces = tempfile::tempdir().unwrap();
     record(
         data.path(),
         &format!("2026/{RECORD_ID}"),
@@ -276,11 +269,16 @@ fn keeps_dangling_and_duplicate_links_separate_without_warning_for_unlinked_valu
         ("dash", "-"),
         ("chinese", "无"),
     ] {
-        trace(traces.path(), name, "pending", "2026-10-04T03:00:00Z", link);
+        trace(
+            &data.path().join("tasks"),
+            name,
+            "pending",
+            "2026-10-04T03:00:00Z",
+            link,
+        );
     }
     let scan = scan_workspace(&Workspace {
-        trace_root: Some(traces.path().to_owned()),
-        data_root: Some(data.path().to_owned()),
+        trace_root: Some(data.path().join("tasks")),
         ..Workspace::default()
     });
     assert!(scan.warnings.is_empty());
@@ -309,4 +307,40 @@ fn keeps_dangling_and_duplicate_links_separate_without_warning_for_unlinked_valu
             assert!(task.warnings.is_empty(), "{}: {:?}", task.id, task.warnings);
         }
     }
+}
+
+#[test]
+fn scans_a_colocated_workflow_once_using_the_task_json_status_and_dated_paths() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("tasks");
+    let folder = trace(
+        &root,
+        "colocated",
+        "pending",
+        "2026-10-04T23:00:00Z",
+        "none",
+    );
+    let id = RECORD_ID;
+    record(fixture.path(), "2026-10-04/colocated", json!({"id": id}));
+    record(fixture.path(), &format!("2026/{RECORD_ID}"), json!({}));
+    write(&folder.join("raw/attachment.txt"), "raw");
+    write(&folder.join("tmp/draft.txt"), "draft");
+    write(&folder.join("final/result.txt"), "result");
+
+    let scan = scan_workspace(&Workspace {
+        trace_root: Some(root),
+        ..Workspace::default()
+    });
+    assert_eq!(scan.tasks.len(), 1);
+    let task = &scan.tasks[0];
+    assert_eq!(task.id, id);
+    assert_eq!(task.title, "Record title");
+    assert_eq!(task.source, TaskSource::Linked);
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(task.trace_dir.as_deref(), Some(folder.as_path()));
+    assert_eq!(task.workflow_dir.as_deref(), Some(folder.as_path()));
+    assert_eq!(
+        (task.raw_bytes, task.tmp_bytes, task.final_bytes),
+        (3, 5, 6)
+    );
 }

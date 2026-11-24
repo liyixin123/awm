@@ -68,7 +68,7 @@ pub(crate) fn run(workspace: &Workspace, json: bool, args: StatsArgs) -> ExitCod
     println!("  final deliverables: {}", stats.task_bytes.final_bytes);
     println!("  raw inputs: {}", stats.task_bytes.raw_bytes);
     println!("  temporary artifacts: {}", stats.task_bytes.tmp_bytes);
-    println!("Global Data Root scratch (bytes)");
+    println!("Workspace scratch (bytes)");
     println!("  cache/: {}", stats.global_scratch.cache_bytes);
     println!("  tmp/: {}", stats.global_scratch.tmp_bytes);
 

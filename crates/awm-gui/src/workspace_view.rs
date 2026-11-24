@@ -18,10 +18,10 @@ use gpui_component::{
     menu::{DropdownMenu as _, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
 };
 
-use crate::{detail_view::DetailView, shell::Shell};
+use crate::{detail_view::DetailView, shell::Shell, workspace_dialog::WorkspaceDialog};
 
 #[cfg(test)]
 mod tests;
@@ -142,6 +142,33 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Open the dialog that persists the Workspace repository and reloads on save.
+    fn open_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = cx.new(|cx| WorkspaceDialog::new(window, cx));
+        let initial_focus = std::cell::Cell::new(true);
+        let view = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if initial_focus.replace(false) {
+                settings.update(cx, |settings, cx| settings.focus_workspace(window, cx));
+            }
+            let view = view.clone();
+            let save_target = settings.clone();
+            dialog
+                .title("Workspace Settings")
+                .w(px(600.))
+                .child(settings.clone())
+                .on_ok(move |_, _, cx| {
+                    let saved = save_target
+                        .update(cx, |settings, cx| settings.save(cx))
+                        .is_ok();
+                    if saved {
+                        let _ = view.update(cx, |view, cx| view.refresh(true, cx));
+                    }
+                    saved
+                })
+        });
+    }
+
     fn toolbar(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let theme = cx.theme();
         let stats = format!(
@@ -206,6 +233,25 @@ impl WorkspaceView {
                     })
                     .on_click(cx.listener(|view, _, _, cx| view.refresh(true, cx))),
             )
+            .child(self.workspace_button(cx))
+    }
+
+    fn workspace_button(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        let tooltip = self
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.trace_root.as_ref())
+            .map_or_else(
+                || "Set the Workspace repository".into(),
+                |trace_root| format!("Workspace settings · Trace Root {}", trace_root.display()),
+            );
+        Button::new("workspace-settings")
+            .small()
+            .ghost()
+            .icon(IconName::Settings)
+            .accessibility_label("Workspace settings")
+            .tooltip(tooltip)
+            .on_click(cx.listener(|view, _, window, cx| view.open_workspace_dialog(window, cx)))
     }
 
     fn month_menu(&self, cx: &Context<Self>) -> impl gpui::IntoElement {
@@ -343,7 +389,9 @@ impl WorkspaceView {
     }
 
     fn empty_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let title = if self.workspace.is_none() && self.load_error.is_some() {
+        let theme = cx.theme();
+        let unavailable = self.workspace.is_none() && self.load_error.is_some();
+        let title = if unavailable {
             "Workspace unavailable"
         } else if self.workspace.is_none() && self.loading {
             "Loading Tasks…"
@@ -354,6 +402,8 @@ impl WorkspaceView {
         } else {
             "No Tasks in the Workspace"
         };
+        let configure =
+            self.load_error.is_some() || (self.workspace.is_some() && !self.shell.has_tasks());
         v_flex()
             .size_full()
             .justify_center()
@@ -361,13 +411,31 @@ impl WorkspaceView {
             .px_4()
             .gap_3()
             .text_sm()
-            .text_color(cx.theme().muted_foreground)
+            .text_color(theme.muted_foreground)
             .child(title)
-            .when(self.workspace.is_some() && !self.shell.has_tasks(), |content| {
+            .when(unavailable, |content| {
+                content.child(div().text_center().child(
+                    "Set the agent-workspace repository that contains tasks/ to load its Tasks.",
+                ))
+            })
+            .when(
+                self.workspace.is_some() && !self.shell.has_tasks(),
+                |content| {
+                    content.child(
+                        div().text_center().child(
+                            "Tasks appear here when the Workspace contains dated task folders.",
+                        ),
+                    )
+                },
+            )
+            .when(configure, |content| {
                 content.child(
-                    div().text_center().child(
-                        "Tasks appear here when the Trace Root contains Traces or the Data Root contains Workflow Records.",
-                    ),
+                    Button::new("configure-workspace")
+                        .when(unavailable, |button| button.primary())
+                        .label("Configure Workspace…")
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.open_workspace_dialog(window, cx)
+                        })),
                 )
             })
             .when(self.shell.offer_all_tasks(), |content| {

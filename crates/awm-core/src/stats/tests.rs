@@ -58,7 +58,7 @@ fn aggregates_task_sources_statuses_and_artifact_bytes() {
 
 #[test]
 fn measures_reclaimable_global_cache_and_tmp_separately_from_task_bytes() {
-    let data_root = tempfile::tempdir().unwrap();
+    let fixture = tempfile::tempdir().unwrap();
     for (path, contents) in [
         ("cache/first", b"abc".as_slice()),
         ("cache/nested/second", b"de".as_slice()),
@@ -67,12 +67,12 @@ fn measures_reclaimable_global_cache_and_tmp_separately_from_task_bytes() {
         ("cache/README.MD", b"protected".as_slice()),
         ("tmp/Output/keep.txt", b"protected".as_slice()),
     ] {
-        let path = data_root.path().join(path);
+        let path = fixture.path().join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, contents).unwrap();
     }
     let workspace = Workspace {
-        data_root: Some(data_root.path().to_owned()),
+        trace_root: Some(fixture.path().join("tasks")),
         ..Workspace::default()
     };
 

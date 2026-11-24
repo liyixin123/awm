@@ -590,7 +590,7 @@ mod tests {
         fs::write(workflow.join("context.md"), "# Workflow context").unwrap();
 
         let scan = scan_workspace(&Workspace {
-            data_root: Some(root),
+            trace_root: Some(root.join("tasks")),
             ..Workspace::default()
         });
         let task = &scan.tasks[0];
@@ -616,7 +616,7 @@ mod tests {
         let json = format!(r#"{{"id":"{id}","goal":"Ship the report","status":"pending"}}"#);
         fs::write(&record, &json).unwrap();
         let scan = scan_workspace(&Workspace {
-            data_root: Some(root),
+            trace_root: Some(root.join("tasks")),
             ..Workspace::default()
         });
         let task = &scan.tasks[0];

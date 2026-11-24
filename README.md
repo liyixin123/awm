@@ -3,8 +3,8 @@
 一个用于管理本地 `agent-workspace` 的 Rust 工具集，采用 **Core + CLI + 原生 GUI（GPUI）** 架构：
 
 - **人机双入口**：人通过原生桌面端（`awm-gui`）快速筛选、查看任务状态与预览结论报告；Agent 通过命令行（`awm list --json`）直接获取结构化数据，用于月度回顾、状态检查与临时文件清理排查。
-- **文件系统即唯一真相源**：直接读取 `agent-workspace` 现有的双层任务目录，不引入独立主数据库，不破坏人工或 Agent 直接编辑文件的习惯。
-- **独立仓库维护**：与 `agent-workspace` 解耦，通过参数/环境变量/配置文件定位工作区与运行数据目录。
+- **文件系统即唯一真相源**：直接读取 `agent-workspace` 按日期组织的任务目录，不引入独立主数据库，不破坏人工或 Agent 直接编辑文件的习惯。
+- **独立仓库维护**：与 `agent-workspace` 解耦，通过参数/环境变量/配置文件定位工作区。
 
 > 当前状态：**V1 的 Core、CLI 与原生 GUI 已实现**。完整行为与范围见 [V1 设计文档](./docs/v1-design.md)。
 
@@ -47,20 +47,26 @@ awm/
 
 ### 配置 GUI 的工作区
 
-从 AWM 仓库运行 `just run-gui` 时，可以用 `AGENT_WORKSPACE_REPO` 指定实际的 `agent-workspace` 仓库，或在 macOS、Linux 的 `~/.config/awm/config.toml`（Windows 为 `%APPDATA%\awm\config.toml`）中写入该仓库的绝对路径：
+首次打开桌面端若显示 **Workspace unavailable**，点击列表中的 **Configure Workspace…**（或工具栏右侧的设置按钮）打开 **Workspace Settings** 对话框：
+
+- **Workspace repository**：`agent-workspace` 仓库路径，须包含 `tasks/`。可手动输入或点击 **Browse…** 选择目录，路径会实时校验。
+
+点击 **Save & Reload**（或在输入框中按 Enter）后，配置会写入 macOS、Linux 的 `~/.config/awm/config.toml`（Windows 为 `%APPDATA%\awm\config.toml`）的 `workspace` 键，保留界面偏好等设置，并立即重新加载：
 
 ```toml
 workspace = '/path/to/agent-workspace'
 ```
 
-GUI 扫描仓库中的 `tasks/YYYY-MM-DD/<任务名>/` 和 Data Root 中的 `tasks/<年>/<任务 ID>/task.json`，默认显示当前月。若只有其他月份有记录，可选择 **All Tasks**。历史 `output/` 文件不在 V1 的扫描范围内。Data Root 的平台默认路径和覆盖方式见 [V1 数据源与路径定位](./docs/v1-design.md#2-数据源与路径定位)。
+从 AWM 仓库运行 `just run-gui` 时，也可以用 `AGENT_WORKSPACE_REPO` 指定实际的 `agent-workspace` 仓库，或直接编辑上述配置文件。
+
+GUI 读取仓库中的 `tasks/YYYY-MM-DD/<任务名>/`，默认显示当前月。可用 **All Tasks** 查看其他月份。路径查找顺序见 [V1 数据源与路径定位](./docs/v1-design.md#2-数据源与路径定位)。
 
 ## 演进路线
 
 ### V1：只读查看、状态预览、报告预览与清理计划（最小可用）
 
 - **Core + CLI**：
-  - 统一扫描仓库内按日期留痕（`tasks/YYYY-MM-DD/<任务名>/`）与仓库外正式工作流记录（`<data_root>/tasks/<year>/<task-id>/`），自动关联互链任务。
+  - 扫描 `tasks/YYYY-MM-DD/<任务名>/`，同一目录含 `task.json` 时使用正式工作流的任务 ID、标题和状态。
   - 提供 `list`、`show`、`stats`、`cleanup-plan` 子命令，全部支持 `--json` 输出。
 - **GUI（GPUI）**：
   - 按月份 / 状态 / 来源 / 关键词筛选任务列表。

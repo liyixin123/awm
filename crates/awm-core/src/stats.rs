@@ -78,8 +78,7 @@ pub fn workspace_stats<'a>(
         stats.task_bytes.tmp_bytes = stats.task_bytes.tmp_bytes.saturating_add(task.tmp_bytes);
     }
     if let Some(root) = workspace
-        .data_root
-        .as_deref()
+        .repo_root()
         .filter(|root| existing_directory(root, &mut result.warnings))
     {
         let [cache_bytes, tmp_bytes] =

@@ -1,31 +1,27 @@
 # AWM (Agent Workspace Manager)
 
-AWM provides a unified, read-only view and agent-friendly CLI over a paired local workspace of date-stamped task traces and formal workflow execution records.
+AWM provides a unified, read-only view and agent-friendly CLI over the dated task directories in a Workspace.
 
 ## Language
 
 **Workspace**:
-A paired Trace Root and Data Root that defines the scanning boundary for a set of tasks.
+An Agent Workspace checkout whose task directory defines the boundary of an AWM view.
 _Avoid_: Repo, project directory
 
 **Trace Root**:
 The repository-local root directory holding date-organized Traces.
 _Avoid_: Workspace repo
 
-**Data Root**:
-The out-of-repo runtime directory holding formal Workflow Records, shared caches, and temporary scratch data.
-_Avoid_: Runtime dir
-
 **Trace**:
 A single date-stamped, human- and agent-readable task record stored inside the Trace Root.
 _Avoid_: Daily task, folder
 
 **Workflow Record**:
-A single formal workflow execution record stored inside the Data Root, identified by a stable record ID.
+The structured record of a formal workflow Task, identified by a stable record ID.
 _Avoid_: Formal task, run record
 
 **Task**:
-A unified item presented to users and agents, representing either a standalone Trace, a standalone Workflow Record, or a Linked pair of both.
+A unit of work presented to users and agents. It can include a Trace and a Workflow Record.
 _Avoid_: Job, item
 
 **Workflow Type**:

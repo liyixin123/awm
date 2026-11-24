@@ -204,11 +204,10 @@ mod tests {
     #[test]
     fn inventories_both_sides_of_a_linked_task_and_excludes_symlinks() {
         let fixture = tempfile::tempdir().unwrap();
-        let trace_root = fixture.path().join("traces");
+        let trace_root = fixture.path().join("tasks");
         let trace = trace_root.join("2026-10-04/report");
-        let data_root = fixture.path().join("data");
         let id = "TASK-20261004-120000-a12345fedcba";
-        let workflow = data_root.join("tasks/2026").join(id);
+        let workflow = trace_root.join("2026").join(id);
         let trace_readme = format!(
             "# Linked Task\n- **Date**: 2026-10-04\n- **Status**: pending\n- **Workflow Record**: {id}\n"
         );
@@ -239,7 +238,6 @@ mod tests {
 
         let scan = scan_workspace(&Workspace {
             trace_root: Some(trace_root),
-            data_root: Some(data_root),
             ..Workspace::default()
         });
         assert_eq!(scan.tasks.len(), 1);

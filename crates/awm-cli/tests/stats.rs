@@ -23,8 +23,8 @@ fn fixture() -> tempfile::TempDir {
             "# November\n- **Status**: pending\n",
         ),
         ("repo/tasks/2026-11-01/demo/tmp/work.txt", "working"),
-        ("data/cache/workflow/value", "cache"),
-        ("data/tmp/workflow/value", "data"),
+        ("repo/cache/workflow/value", "cache"),
+        ("repo/tmp/workflow/value", "data"),
     ] {
         write(&fixture.path().join(path), contents);
     }
@@ -37,9 +37,7 @@ fn stats(fixture: &Path) -> Command {
         .current_dir(fixture)
         .arg("stats")
         .arg("--workspace")
-        .arg(fixture.join("repo"))
-        .arg("--data-root")
-        .arg(fixture.join("data"));
+        .arg(fixture.join("repo"));
     command
 }
 
@@ -55,8 +53,8 @@ fn stats_returns_workspace_totals_in_the_json_envelope() {
     let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(envelope["schema_version"], 1);
     assert_eq!(
-        envelope["workspace"]["data_root"],
-        json!(fixture.path().join("data").canonicalize().unwrap())
+        envelope["workspace"]["trace_root"],
+        json!(fixture.path().join("repo/tasks").canonicalize().unwrap())
     );
     assert_eq!(envelope["warnings"], json!([]));
     assert_eq!(
@@ -112,7 +110,7 @@ fn stats_scopes_tasks_to_a_month_and_keeps_global_scratch_totals() {
         "Total Tasks (2026-10): 1",
         "  completed: 1",
         "  temporary artifacts: 5",
-        "Global Data Root scratch (bytes)",
+        "Workspace scratch (bytes)",
         "  cache/: 5",
         "  tmp/: 4",
     ] {

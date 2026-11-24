@@ -9,7 +9,6 @@ use chrono::Local;
 fn launch_shows_a_task_and_pressing_it_opens_details() {
     let fixture = tempfile::tempdir().unwrap();
     let workspace = fixture.path().join("workspace");
-    let data_root = fixture.path().join("data");
     let date = Local::now().date_naive();
     let task_name = "gui-smoke";
     let task_title = "Open the workspace task";
@@ -18,7 +17,6 @@ fn launch_shows_a_task_and_pressing_it_opens_details() {
         .join(date.to_string())
         .join(task_name);
     fs::create_dir_all(&task).unwrap();
-    fs::create_dir_all(data_root.join("tasks")).unwrap();
     fs::write(
         task.join("README.md"),
         format!("# {task_title}\n- **Date**: {date}\n- **Status**: pending\n"),
@@ -33,7 +31,6 @@ fn launch_shows_a_task_and_pressing_it_opens_details() {
         .arg(format!("task:trace:{date}/{task_name}"))
         .arg(task_title)
         .env("AGENT_WORKSPACE_REPO", workspace)
-        .env("AGENT_WORKSPACE_DATA_ROOT", data_root)
         .current_dir(fixture.path())
         .output()
         .expect("could not start the macOS GUI test driver");
