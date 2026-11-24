@@ -12,6 +12,7 @@ mod workspace;
 pub use workspace::{Workspace, WorkspaceConfig, WorkspaceError, WorkspaceOptions};
 
 mod cleanup;
+mod date_range;
 mod detail;
 mod files;
 mod filter;
@@ -28,6 +29,7 @@ mod workflow;
 pub use cleanup::{
     cleanup_plan, task_cleanup_plan, CleanupCandidate, CleanupOptions, CleanupPlan, CleanupSafety,
 };
+pub use date_range::DateRange;
 pub use detail::{
     bounded_workflow_context, resolve_task, task_context, task_overview_file, TaskContext,
     TaskResolveError,

@@ -1,9 +1,10 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
-use awm_core::{Month, ScanResult, TaskFilter, TaskSummary};
+use awm_core::{DateRange, Month, ScanResult, TaskFilter, TaskSummary};
 
 pub struct Shell {
     current_month: Month,
+    last_month: Option<Month>,
     filter: TaskFilter,
     scan: Option<ScanResult>,
     visible_indices: Vec<usize>,
@@ -19,6 +20,7 @@ impl Shell {
     pub fn new(current_month: Month) -> Self {
         Self {
             current_month,
+            last_month: Some(current_month),
             filter: TaskFilter {
                 month: Some(current_month),
                 ..TaskFilter::default()
@@ -46,19 +48,22 @@ impl Shell {
             .tasks
             .iter()
             .any(|task| self.current_month.matches(&task.date));
-        let mut months = BTreeMap::new();
+        let mut months = BTreeSet::new();
         for task in &scan.tasks {
             if let Some(value) = task.date.get(..7) {
                 if let Ok(month) = value.parse::<Month>() {
-                    months.insert(month.to_string(), month);
+                    months.insert(month);
                 }
             }
         }
-        months.insert(self.current_month.to_string(), self.current_month);
+        months.insert(self.current_month);
         if let Some(selected) = self.filter.month {
-            months.insert(selected.to_string(), selected);
+            months.insert(selected);
         }
-        self.months = months.into_values().rev().collect();
+        if let Some(last_month) = self.last_month {
+            months.insert(last_month);
+        }
+        self.months = months.into_iter().rev().collect();
         self.reclaimable_by_task = reclaimable_by_task;
         self.scan = Some(scan);
         self.apply_filter();
@@ -110,6 +115,34 @@ impl Shell {
         self.apply_filter();
     }
 
+    /// Apply a month filter (or `None` for all months) and clear any active date range.
+    pub fn set_month(&mut self, month: Option<Month>) {
+        self.last_month = month;
+        self.filter.month = month;
+        self.filter.date_range = None;
+        self.apply_filter();
+    }
+
+    /// Apply an inclusive date range and clear the active month filter while preserving `last_month`.
+    pub fn set_date_range(&mut self, range: DateRange) {
+        self.filter.month = None;
+        self.filter.date_range = Some(range);
+        self.apply_filter();
+    }
+
+    /// Restore the last month selection chosen in month mode.
+    pub fn restore_last_month(&mut self) {
+        self.set_month(self.last_month);
+    }
+
+    pub fn last_month(&self) -> Option<Month> {
+        self.last_month
+    }
+
+    pub fn current_month(&self) -> Month {
+        self.current_month
+    }
+
     fn apply_filter(&mut self) {
         self.visible_indices.clear();
         self.visible_indices.extend(
@@ -143,7 +176,8 @@ impl Shell {
     }
 
     pub fn offer_all_tasks(&self) -> bool {
-        self.filter.month == Some(self.current_month)
+        self.filter.date_range.is_none()
+            && self.filter.month == Some(self.current_month)
             && self.has_tasks()
             && !self.current_month_has_tasks
     }
@@ -267,6 +301,116 @@ mod tests {
             HashMap::new(),
         );
         assert!(shell.selected().is_none());
+    }
+
+    #[test]
+    fn set_date_range_preserves_last_month_and_suppresses_offer_all_tasks() {
+        let current_month = "2026-11".parse().unwrap();
+        let mut shell = Shell::new(current_month);
+        shell.replace_scan(
+            ScanResult {
+                tasks: vec![task("oct", "2026-10-28"), task("dec", "2026-12-02")],
+                warnings: Vec::new(),
+            },
+            HashMap::new(),
+        );
+        assert!(shell.offer_all_tasks());
+
+        let range = awm_core::DateRange::inclusive(
+            chrono::NaiveDate::from_ymd_opt(2026, 10, 28).unwrap(),
+            chrono::NaiveDate::from_ymd_opt(2026, 11, 10).unwrap(),
+        );
+        shell.set_date_range(range);
+
+        assert_eq!(shell.filter().month, None);
+        assert_eq!(shell.filter().date_range, Some(range));
+        assert_eq!(shell.last_month(), Some(current_month));
+        assert!(!shell.offer_all_tasks());
+        assert_eq!(
+            shell
+                .visible_tasks()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            ["oct"]
+        );
+    }
+
+    #[test]
+    fn restore_last_month_reapplies_both_specific_month_and_all_months() {
+        let oct: Month = "2026-10".parse().unwrap();
+        let nov: Month = "2026-11".parse().unwrap();
+        let mut shell = Shell::new(nov);
+        shell.replace_scan(
+            ScanResult {
+                tasks: vec![task("oct", "2026-10-15"), task("nov", "2026-11-15")],
+                warnings: Vec::new(),
+            },
+            HashMap::new(),
+        );
+
+        let range = awm_core::DateRange::inclusive(
+            chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+            chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+        );
+
+        shell.set_month(Some(oct));
+        assert_eq!(shell.task_count(), 1);
+        shell.set_date_range(range);
+        assert_eq!(shell.task_count(), 2);
+        shell.restore_last_month();
+        assert_eq!(shell.filter().month, Some(oct));
+        assert_eq!(shell.filter().date_range, None);
+        assert_eq!(
+            shell
+                .visible_tasks()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            ["oct"]
+        );
+
+        shell.set_month(None);
+        assert_eq!(shell.task_count(), 2);
+        shell.set_date_range(awm_core::DateRange::inclusive(
+            chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+            chrono::NaiveDate::from_ymd_opt(2026, 10, 31).unwrap(),
+        ));
+        assert_eq!(shell.task_count(), 1);
+        shell.restore_last_month();
+        assert_eq!(shell.filter().month, None);
+        assert_eq!(shell.filter().date_range, None);
+        assert_eq!(shell.task_count(), 2);
+    }
+
+    #[test]
+    fn replace_scan_collects_ordered_months_and_preserves_active_date_range() {
+        let oct: Month = "2026-10".parse().unwrap();
+        let nov: Month = "2026-11".parse().unwrap();
+        let dec: Month = "2026-12".parse().unwrap();
+        let mut shell = Shell::new(nov);
+        shell.set_month(Some(oct));
+        let range = awm_core::DateRange::inclusive(
+            chrono::NaiveDate::from_ymd_opt(2026, 10, 20).unwrap(),
+            chrono::NaiveDate::from_ymd_opt(2026, 11, 5).unwrap(),
+        );
+        shell.set_date_range(range);
+
+        shell.replace_scan(
+            ScanResult {
+                tasks: vec![task("nov", "2026-11-05"), task("dec", "2026-12-01")],
+                warnings: Vec::new(),
+            },
+            HashMap::new(),
+        );
+
+        assert_eq!(shell.filter().date_range, Some(range));
+        assert_eq!(shell.months(), &[dec, nov, oct]);
+        assert_eq!(
+            shell
+                .visible_tasks()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            ["nov"]
+        );
     }
 
     fn task(id: &str, date: &str) -> TaskSummary {
