@@ -599,6 +599,10 @@ fn temporary_artifacts(
 }
 
 fn document(id: SharedString, source: SharedString) -> TextView {
+    let source = match strip_yaml_frontmatter(&source) {
+        Some(body) => SharedString::from(body.to_owned()),
+        None => source,
+    };
     TextView::markdown(id, source)
         .markdown_extensions(MarkdownExtensions::default().raw_html(false))
         .link(|_, _| None)
@@ -606,9 +610,45 @@ fn document(id: SharedString, source: SharedString) -> TextView {
         .selectable(true)
 }
 
+/// Strips a leading closed YAML frontmatter block (`--- ... ---` or `--- ... ...`)
+/// so the CommonMark renderer does not turn it into a horizontal rule plus Setext heading.
+fn strip_yaml_frontmatter(contents: &str) -> Option<&str> {
+    let text = contents.trim_start_matches('\u{feff}');
+    let first_end = text.find('\n')?;
+    if text[..first_end].trim() != "---" {
+        return None;
+    }
+
+    let mut offset = first_end + 1;
+    let mut has_key_value = false;
+    for raw_line in text[offset..].split_inclusive('\n') {
+        let trimmed = raw_line.trim();
+        offset += raw_line.len();
+        if matches!(trimmed, "---" | "...") {
+            if !has_key_value {
+                return None;
+            }
+            return Some(text[offset..].trim_start_matches(['\r', '\n']));
+        }
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let is_indented = raw_line.starts_with([' ', '\t']);
+        if is_indented || trimmed.starts_with("- ") || trimmed == "-" {
+            continue;
+        }
+        let (key, _) = trimmed.split_once(':')?;
+        if key.trim().is_empty() {
+            return None;
+        }
+        has_key_value = true;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{clipboard_path, DetailSnapshot};
+    use super::{clipboard_path, strip_yaml_frontmatter, DetailSnapshot};
     use crate::preview::PreviewContent;
     use awm_core::{scan_workspace, TaskSource, Workspace};
     use std::{fs, path::Path};
@@ -699,5 +739,26 @@ mod tests {
             assert!(detail.workflow_warning.is_some());
             assert!(awm_core::task_context(task).workflow_fields.is_none());
         }
+    }
+
+    #[test]
+    fn strip_yaml_frontmatter_removes_closed_metadata_block_for_rendering() {
+        let readme = "\u{feff}---\r\ndate: 2026-11-25\r\ncreated_at: 2026-11-25T09:40:38+08:00\r\nupdated_at: 2026-11-25T10:20:50+08:00\r\nstatus: completed\r\nworkflow_record: null\r\n---\r\n\r\n# Task Title\r\n\r\nBody text.\r\n";
+        assert_eq!(
+            strip_yaml_frontmatter(readme),
+            Some("# Task Title\r\n\r\nBody text.\r\n")
+        );
+
+        let with_yaml_list = "---\ntags:\n  - awm\n  - trace\nstatus: in_progress\n...\n\n# Body\n";
+        assert_eq!(strip_yaml_frontmatter(with_yaml_list), Some("# Body\n"));
+
+        let legacy_readme = "# Legacy Task\n\n- **状态**：completed\n";
+        assert_eq!(strip_yaml_frontmatter(legacy_readme), None);
+
+        let unclosed = "---\ndate: 2026-11-25\nstatus: completed\n\n# Body\n";
+        assert_eq!(strip_yaml_frontmatter(unclosed), None);
+
+        let horizontal_rules = "---\nPlain paragraph without key value\n---\n\n# Body\n";
+        assert_eq!(strip_yaml_frontmatter(horizontal_rules), None);
     }
 }
