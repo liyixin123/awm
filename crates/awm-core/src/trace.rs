@@ -99,7 +99,37 @@ fn parse_readme(contents: &str, task: &mut TaskSummary, original_status: &mut St
     let mut in_summary = false;
     let mut summary_lines = Vec::new();
 
-    for line in markdown_lines(contents) {
+    let body = match extract_frontmatter(contents) {
+        Frontmatter::Parsed {
+            entries,
+            body,
+            warnings,
+        } => {
+            task.warnings.extend(warnings);
+            for (key, value) in entries {
+                apply_metadata_entry(
+                    &key,
+                    &value,
+                    task,
+                    original_status,
+                    &mut title_found,
+                    &mut date_found,
+                    &mut status_found,
+                );
+            }
+            in_header = false;
+            body
+        }
+        Frontmatter::Unclosed => {
+            task.warnings
+                .push("Unclosed YAML frontmatter in README.md".into());
+            in_header = false;
+            ""
+        }
+        Frontmatter::None => contents,
+    };
+
+    for line in markdown_lines(body) {
         if let Some((level, title)) = heading(line) {
             if level == 1 && !title_found {
                 task.title = title.to_owned();
@@ -130,52 +160,15 @@ fn parse_readme(contents: &str, task: &mut TaskSummary, original_status: &mut St
         let Some((key, value)) = metadata(line) else {
             continue;
         };
-        match key.as_str() {
-            "日期" | "date" => {
-                date_found = true;
-                if valid_date(value) {
-                    task.date = value.to_owned();
-                } else {
-                    task.warnings
-                        .push(format!("Invalid date in README.md: {value:?}"));
-                }
-            }
-            "创建时间" | "建立時間" | "創建時間" | "created" | "created at" | "created_at" =>
-            {
-                task.created_at = timestamp(value, &mut task.warnings, "created timestamp");
-            }
-            "更新时间" | "更新時間" | "updated" | "updated at" | "updated_at" => {
-                if let Some(updated_at) = timestamp(value, &mut task.warnings, "updated timestamp")
-                {
-                    task.updated_at = Some(updated_at);
-                }
-            }
-            "状态" | "狀態" | "status" | "task status" => {
-                status_found = true;
-                *original_status = value.to_owned();
-                task.status = TaskStatus::parse(value);
-                if value.is_empty() {
-                    task.warnings.push("Missing status in README.md".into());
-                } else if let TaskStatus::Unknown(original) = &task.status {
-                    if !original.is_empty() {
-                        task.warnings
-                            .push(format!("Unknown status in README.md: {original:?}"));
-                    }
-                }
-            }
-            "关联工作流记录" | "關聯工作流記錄" | "linked workflow record" | "workflow record" =>
-            {
-                let reference = link_target(value).unwrap_or(value);
-                if !matches!(
-                    reference.to_lowercase().as_str(),
-                    "" | "无" | "無" | "none" | "-"
-                ) {
-                    task.workflow_record_id = find_record_id(reference).map(str::to_owned);
-                    task.workflow_reference = Some(reference.to_owned());
-                }
-            }
-            _ => {}
-        }
+        apply_metadata_entry(
+            &key,
+            value,
+            task,
+            original_status,
+            &mut title_found,
+            &mut date_found,
+            &mut status_found,
+        );
     }
 
     if !title_found {
@@ -190,6 +183,195 @@ fn parse_readme(contents: &str, task: &mut TaskSummary, original_status: &mut St
     if !summary_lines.is_empty() {
         task.summary = Some(summary_lines.join(" "));
     }
+}
+
+fn apply_metadata_entry(
+    key: &str,
+    value: &str,
+    task: &mut TaskSummary,
+    original_status: &mut String,
+    title_found: &mut bool,
+    date_found: &mut bool,
+    status_found: &mut bool,
+) {
+    match key {
+        "title" | "标题" | "標題" => {
+            if !value.is_empty() {
+                task.title = value.to_owned();
+                *title_found = true;
+            }
+        }
+        "日期" | "date" => {
+            *date_found = true;
+            if valid_date(value) {
+                task.date = value.to_owned();
+            } else {
+                task.warnings
+                    .push(format!("Invalid date in README.md: {value:?}"));
+            }
+        }
+        "创建时间" | "建立時間" | "創建時間" | "created" | "created at" | "created_at" =>
+        {
+            task.created_at = timestamp(value, &mut task.warnings, "created timestamp");
+        }
+        "更新时间" | "更新時間" | "updated" | "updated at" | "updated_at" => {
+            if let Some(updated_at) = timestamp(value, &mut task.warnings, "updated timestamp") {
+                task.updated_at = Some(updated_at);
+            }
+        }
+        "状态" | "狀態" | "status" | "task status" | "task_status" => {
+            *status_found = true;
+            *original_status = value.to_owned();
+            task.status = TaskStatus::parse(value);
+            if value.is_empty() {
+                task.warnings.push("Missing status in README.md".into());
+            } else if let TaskStatus::Unknown(original) = &task.status {
+                if !original.is_empty() {
+                    task.warnings
+                        .push(format!("Unknown status in README.md: {original:?}"));
+                }
+            }
+        }
+        "关联工作流记录"
+        | "關聯工作流記錄"
+        | "linked workflow record"
+        | "workflow record"
+        | "workflow_record"
+        | "workflow_record_id"
+        | "linked_task" => {
+            let reference = link_target(value).unwrap_or(value);
+            if !matches!(
+                reference.to_lowercase().as_str(),
+                "" | "null" | "~" | "无" | "無" | "none" | "-"
+            ) {
+                task.workflow_record_id = find_record_id(reference).map(str::to_owned);
+                task.workflow_reference = Some(reference.to_owned());
+            }
+        }
+        _ => {}
+    }
+}
+
+enum Frontmatter<'a> {
+    None,
+    Unclosed,
+    Parsed {
+        entries: Vec<(String, String)>,
+        body: &'a str,
+        warnings: Vec<String>,
+    },
+}
+
+fn extract_frontmatter(contents: &str) -> Frontmatter<'_> {
+    let text = contents.trim_start_matches('\u{feff}');
+    let Some(first_end) = text.find('\n') else {
+        return if text.trim() == "---" {
+            Frontmatter::Unclosed
+        } else {
+            Frontmatter::None
+        };
+    };
+    if text[..first_end].trim() != "---" {
+        return Frontmatter::None;
+    }
+
+    let mut entries = Vec::new();
+    let mut warnings = Vec::new();
+    let mut offset = first_end + 1;
+    let rest = &text[offset..];
+    for raw_line in rest.split_inclusive('\n') {
+        let line = raw_line.trim();
+        offset += raw_line.len();
+        if matches!(line, "---" | "...") {
+            return Frontmatter::Parsed {
+                entries,
+                body: &text[offset..],
+                warnings,
+            };
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, raw_value)) = line.split_once(':') else {
+            warnings.push(format!(
+                "Invalid YAML frontmatter line in README.md: {line:?}"
+            ));
+            continue;
+        };
+        let key = key.trim().to_lowercase();
+        if key.is_empty() {
+            warnings.push(format!(
+                "Invalid YAML frontmatter line in README.md: {line:?}"
+            ));
+            continue;
+        }
+        entries.push((key, unquote_yaml_scalar(raw_value)));
+    }
+    Frontmatter::Unclosed
+}
+
+fn unquote_yaml_scalar(raw: &str) -> String {
+    let value = raw.trim();
+    if let Some(rest) = value.strip_prefix('"') {
+        let mut out = String::with_capacity(rest.len());
+        let mut chars = rest.char_indices();
+        while let Some((_, ch)) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some((_, '"')) => out.push('"'),
+                    Some((_, '\\')) => out.push('\\'),
+                    Some((_, 'n')) => out.push('\n'),
+                    Some((_, 't')) => out.push('\t'),
+                    Some((_, other)) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else if ch == '"' {
+                let trailing = chars.as_str().trim();
+                if trailing.is_empty() || trailing.starts_with('#') {
+                    return out.trim().to_owned();
+                }
+                break;
+            } else {
+                out.push(ch);
+            }
+        }
+    }
+    if let Some(rest) = value.strip_prefix('\'') {
+        let mut out = String::with_capacity(rest.len());
+        let mut chars = rest.char_indices().peekable();
+        while let Some((_, ch)) = chars.next() {
+            if ch == '\'' {
+                if matches!(chars.peek(), Some((_, '\''))) {
+                    chars.next();
+                    out.push('\'');
+                } else {
+                    let trailing = chars
+                        .peek()
+                        .map(|(idx, _)| rest[*idx..].trim())
+                        .unwrap_or("");
+                    if trailing.is_empty() || trailing.starts_with('#') {
+                        return out.trim().to_owned();
+                    }
+                    break;
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+    }
+    let mut end = value.len();
+    let mut prev_space = false;
+    for (idx, ch) in value.char_indices() {
+        if ch == '#' && prev_space {
+            end = idx;
+            break;
+        }
+        prev_space = ch.is_whitespace();
+    }
+    value[..end].trim().to_owned()
 }
 
 fn markdown_lines(contents: &str) -> impl Iterator<Item = &str> {
@@ -412,6 +594,125 @@ mod tests {
             "Unknown status",
         ] {
             assert!(task.warnings.iter().any(|warning| warning.contains(detail)));
+        }
+    }
+
+    #[test]
+    fn reads_yaml_frontmatter_and_body_summary() {
+        let trace_root = tempfile::tempdir().unwrap();
+        let trace = trace_root.path().join("2026-11-25/frontmatter-example");
+        fs::create_dir_all(&trace).unwrap();
+        fs::write(
+            trace.join("README.md"),
+            "\u{feff}---\r\ndate: 2026-11-25\r\ncreated_at: 2026-11-25T09:10:00+08:00\r\nupdated_at: \"2026-11-25T09:30:00+08:00\" # refreshed\r\nstatus: completed\r\nworkflow_record: null\r\n---\r\n\r\n# Frontmatter Task\r\n\r\n## 任务简要说明\r\n\r\nSummary line one.\r\nSummary line two.\r\n\r\nSecond paragraph.\r\n",
+        )
+        .unwrap();
+
+        let scan = scan_workspace(&Workspace {
+            trace_root: Some(trace_root.path().into()),
+            ..Workspace::default()
+        });
+        let task = &scan.tasks[0];
+        assert_eq!(task.id, "trace:2026-11-25/frontmatter-example");
+        assert_eq!(task.title, "Frontmatter Task");
+        assert_eq!(task.date, "2026-11-25");
+        assert_eq!(
+            task.created_at.as_deref(),
+            Some("2026-11-25T09:10:00+08:00")
+        );
+        assert_eq!(
+            task.updated_at.as_deref(),
+            Some("2026-11-25T09:30:00+08:00")
+        );
+        assert_eq!(task.status, TaskStatus::Completed);
+        assert_eq!(task.workflow_record_id, None);
+        assert_eq!(task.workflow_reference, None);
+        assert_eq!(
+            task.summary.as_deref(),
+            Some("Summary line one. Summary line two.")
+        );
+        assert!(task.warnings.is_empty(), "{:?}", task.warnings);
+    }
+
+    #[test]
+    fn yaml_frontmatter_title_and_workflow_record_are_parsed() {
+        let trace_root = tempfile::tempdir().unwrap();
+        let trace = trace_root.path().join("2026-11-25/linked-frontmatter");
+        fs::create_dir_all(&trace).unwrap();
+        fs::write(
+            trace.join("README.md"),
+            "---\ntitle: 'Quoted ''Title'' #kept'\ndate: 2026-11-24\ncreated_at: 2026-11-24T10:00:00+08:00\nupdated_at: 2026-11-25T10:00:00+08:00\nstatus: in_progress # active\nworkflow_record: TASK-20261124-100000-abcdef123456\n---\n\n# Body Heading Should Not Override\n",
+        )
+        .unwrap();
+
+        let scan = scan_workspace(&Workspace {
+            trace_root: Some(trace_root.path().into()),
+            ..Workspace::default()
+        });
+        let task = &scan.tasks[0];
+        assert_eq!(task.title, "Quoted 'Title' #kept");
+        assert_eq!(task.date, "2026-11-24");
+        assert_eq!(task.status, TaskStatus::InProgress);
+        assert_eq!(
+            task.workflow_record_id.as_deref(),
+            Some("TASK-20261124-100000-abcdef123456")
+        );
+        assert_eq!(task.warnings.len(), 1);
+        assert!(task.warnings[0].contains("Dangling Workflow Record link"));
+    }
+
+    #[test]
+    fn unclosed_and_malformed_yaml_frontmatter_emit_warnings_without_panicking() {
+        let trace_root = tempfile::tempdir().unwrap();
+        let unclosed = trace_root.path().join("2026-11-25/unclosed");
+        fs::create_dir_all(&unclosed).unwrap();
+        fs::write(
+            unclosed.join("README.md"),
+            "---\ndate: 2026-11-25\nstatus: completed\n",
+        )
+        .unwrap();
+
+        let malformed = trace_root.path().join("2026-11-25/malformed-fm");
+        fs::create_dir_all(&malformed).unwrap();
+        fs::write(
+            malformed.join("README.md"),
+            "---\nnot a key value line\ndate: 2026-99-99\nstatus: bogus\n---\n",
+        )
+        .unwrap();
+
+        let scan = scan_workspace(&Workspace {
+            trace_root: Some(trace_root.path().into()),
+            ..Workspace::default()
+        });
+        let unclosed_task = scan
+            .tasks
+            .iter()
+            .find(|task| task.id.ends_with("/unclosed"))
+            .unwrap();
+        assert!(unclosed_task
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("Unclosed YAML frontmatter")));
+
+        let malformed_task = scan
+            .tasks
+            .iter()
+            .find(|task| task.id.ends_with("/malformed-fm"))
+            .unwrap();
+        for detail in [
+            "Invalid YAML frontmatter line",
+            "Invalid date",
+            "Unknown status",
+            "Missing title",
+        ] {
+            assert!(
+                malformed_task
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains(detail)),
+                "missing {detail:?} in {:?}",
+                malformed_task.warnings
+            );
         }
     }
 }

@@ -81,12 +81,13 @@ pub struct TaskSummary {
 
 对齐真实模板 `agent-workspace/templates/trace-readme.md`：
 
-- 标题：首个 `# <NAME>`，缺失时回退到目录名。
-- 头部元信息（支持中英文冒号与宽松空白）：
-  - `- **日期**：YYYY-MM-DD`（缺失时回退到父目录日期名）
-  - `- **创建时间**：...`
-  - `- **状态**：pending | in_progress | blocked | completed | archived`（兼容中文状态名）
-  - `- **关联工作流记录**：...`（`无` / `none` / `-` / 空值视为未关联，不报告警）
+- 标题：YAML Frontmatter 中的 `title` 或正文首个 `# <NAME>`，缺失时回退到目录名。
+- 头部元信息：优先解析文件顶部 YAML Frontmatter（`--- ... ---`），向后兼容历史 `- **键**：值` 列表格式（支持中英文冒号与宽松空白）：
+  - `date` / `- **日期**：YYYY-MM-DD`（缺失时回退到父目录日期名）
+  - `created_at` / `- **创建时间**：...`
+  - `updated_at` / `- **更新时间**：...`
+  - `status` / `- **状态**：pending | in_progress | blocked | completed | archived`（兼容中文状态名）
+  - `workflow_record` / `- **关联工作流记录**：...`（`null` / `~` / `无` / `none` / `-` / 空值视为未关联，不报告警）
 - 摘要：提取 `## 任务简要说明` 下的正文首段。
 - 容错原则：单个任务文件格式异常绝不中断整体扫描，记录到 `warnings`。
 
