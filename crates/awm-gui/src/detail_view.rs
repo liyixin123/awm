@@ -173,9 +173,7 @@ impl DetailView {
             .and_then(|task| task.trace_dir.as_ref().or(task.workflow_dir.as_ref()));
         self.action_notice = match path.filter(|path| exact_path(path) && path.is_dir()) {
             Some(path) if copy => {
-                cx.write_to_clipboard(ClipboardItem::new_string(
-                    path.to_string_lossy().into_owned(),
-                ));
+                cx.write_to_clipboard(ClipboardItem::new_string(clipboard_path(path)));
                 Some("Directory path copied")
             }
             Some(path) => open_task_directory(path, cx),
@@ -493,14 +491,35 @@ impl Render for DetailView {
     }
 }
 
+/// The path spelling handed to users and the shell (Explorer, clipboard).
+///
+/// Workspace discovery canonicalizes every root, and on Windows
+/// `fs::canonicalize` yields verbatim paths (`\\?\F:\...`). The canonical form
+/// must stay intact for filesystem validation (`exact_path`, cleanup safety),
+/// but Explorer, terminals and Agents expect the plain spelling, so it is
+/// simplified only at that boundary. UNC roots become `\\server\share`.
+#[cfg(windows)]
+fn plain_path(path: &std::path::Path) -> &std::path::Path {
+    dunce::simplified(path)
+}
+
+#[cfg(not(windows))]
+fn plain_path(path: &std::path::Path) -> &std::path::Path {
+    path
+}
+
+/// The text placed on the clipboard by "Copy path".
+fn clipboard_path(path: &std::path::Path) -> String {
+    plain_path(path).to_string_lossy().into_owned()
+}
+
 fn open_task_directory(path: &std::path::Path, cx: &gpui::App) -> Option<&'static str> {
     #[cfg(windows)]
     {
         let _ = cx;
-        // Explorer expects ordinary paths for local folders. Keep the canonical
-        // path for filesystem validation and simplify it only at the shell boundary.
+        // Explorer rejects verbatim paths for local folders; pass the plain form.
         std::process::Command::new("explorer.exe")
-            .arg(dunce::simplified(path))
+            .arg(plain_path(path))
             .spawn()
             .err()
             .map(|_| "Could not launch File Explorer")
@@ -589,10 +608,24 @@ fn document(id: SharedString, source: SharedString) -> TextView {
 
 #[cfg(test)]
 mod tests {
-    use super::DetailSnapshot;
+    use super::{clipboard_path, DetailSnapshot};
     use crate::preview::PreviewContent;
     use awm_core::{scan_workspace, TaskSource, Workspace};
-    use std::fs;
+    use std::{fs, path::Path};
+
+    #[test]
+    fn copied_directory_path_drops_the_verbatim_prefix_and_still_resolves() {
+        // Canonicalized roots are what `TaskSummary::trace_dir` carries.
+        let fixture = tempfile::tempdir().unwrap();
+        let canonical = fixture.path().canonicalize().unwrap();
+        let copied = clipboard_path(&canonical);
+        assert!(
+            !copied.starts_with(r"\\?\"),
+            "clipboard must not carry a verbatim path: {copied}"
+        );
+        // The plain spelling must still point at the same directory.
+        assert_eq!(Path::new(&copied).canonicalize().unwrap(), canonical);
+    }
 
     #[test]
     fn standalone_workflow_overview_combines_context_and_workflow_fields() {
