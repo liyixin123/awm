@@ -18,5 +18,8 @@ gpui-kit-assets = "=0.10.0"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "runtime_shaders", "x11", "wayland"] }
 serde_json = "1"
 
+[target.'cfg(windows)'.dependencies]
+dunce = "1"
+
 [dev-dependencies]
 tempfile = "3"

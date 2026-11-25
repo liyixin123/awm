@@ -591,6 +591,7 @@ version = "0.1.0"
 dependencies = [
  "awm-core",
  "chrono",
+ "dunce",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",

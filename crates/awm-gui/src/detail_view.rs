@@ -10,11 +10,12 @@ use gpui::{
     Styled as _, Task, Window,
 };
 use gpui_component::{
-    button::Button,
+    button::{Button, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
+    tab::{Tab, TabBar},
     text::{MarkdownExtensions, TextView},
-    v_flex, ActiveTheme as _, Selectable as _, Sizable as _,
+    v_flex, ActiveTheme as _, IconName, Sizable as _,
 };
 
 use serde_json::{Map, Value};
@@ -66,6 +67,13 @@ impl DetailTab {
         (Self::RawInputs, "Raw Inputs"),
         (Self::TemporaryArtifacts, "Temporary Artifacts"),
     ];
+
+    fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|(tab, _)| *tab == self)
+            .expect("each detail tab is in ALL")
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -170,10 +178,7 @@ impl DetailView {
                 ));
                 Some("Directory path copied")
             }
-            Some(path) => {
-                cx.reveal_path(path);
-                None
-            }
+            Some(path) => open_task_directory(path, cx),
             None => Some("Task directory is unavailable"),
         };
         cx.notify();
@@ -263,11 +268,9 @@ impl DetailView {
                     .child(
                         Button::new("reveal-task-directory")
                             .small()
-                            .label(if cfg!(target_os = "macos") {
-                                "Open in Finder"
-                            } else {
-                                "Open file manager"
-                            })
+                            .primary()
+                            .icon(IconName::FolderOpen)
+                            .label("Open folder")
                             .on_click(
                                 cx.listener(|view, _, _, cx| view.directory_action(false, cx)),
                             ),
@@ -275,7 +278,9 @@ impl DetailView {
                     .child(
                         Button::new("copy-task-directory")
                             .small()
-                            .label("Copy directory path")
+                            .outline()
+                            .icon(IconName::Copy)
+                            .label("Copy path")
                             .on_click(
                                 cx.listener(|view, _, _, cx| view.directory_action(true, cx)),
                             ),
@@ -450,18 +455,15 @@ impl Render for DetailView {
             },
             None => div().child("Loading Task details…").into_any_element(),
         };
-        let tabs = h_flex()
-            .gap_1()
-            .flex_wrap()
-            .children(DetailTab::ALL.into_iter().map(|(tab, label)| {
-                Button::new(label)
-                    .small()
-                    .selected(self.tab == tab)
-                    .label(label)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.tab = tab;
-                        cx.notify();
-                    }))
+        let tabs = TabBar::new("task-detail-tabs")
+            .underline()
+            .small()
+            .menu(true)
+            .selected_index(self.tab.index())
+            .children(DetailTab::ALL.map(|(_, label)| Tab::new().label(label)))
+            .on_click(cx.listener(|view, index: &usize, _, cx| {
+                view.tab = DetailTab::ALL[*index].0;
+                cx.notify();
             }));
         v_flex()
             .size_full()
@@ -488,6 +490,25 @@ impl Render for DetailView {
                     .child(div().px_4().pb_4().child(content)),
             )
             .into_any_element()
+    }
+}
+
+fn open_task_directory(path: &std::path::Path, cx: &gpui::App) -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        let _ = cx;
+        // Explorer expects ordinary paths for local folders. Keep the canonical
+        // path for filesystem validation and simplify it only at the shell boundary.
+        std::process::Command::new("explorer.exe")
+            .arg(dunce::simplified(path))
+            .spawn()
+            .err()
+            .map(|_| "Could not launch File Explorer")
+    }
+    #[cfg(not(windows))]
+    {
+        cx.open_with_system(path);
+        None
     }
 }
 
