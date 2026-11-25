@@ -1,13 +1,13 @@
 use std::{collections::HashMap, ops::Range};
 
 use awm_core::{
-    scan_workspace, task_cleanup_plan, CleanupOptions, ScanResult, TaskFilter, TaskSource,
+    scan_workspace, task_cleanup_plan, CleanupOptions, Month, ScanResult, TaskFilter, TaskSource,
     TaskStatus, TaskSummary, Workspace, WorkspaceError, WorkspaceOptions,
 };
-use chrono::Local;
+use chrono::{Local, NaiveDate};
 use gpui::{
-    actions, div, prelude::FluentBuilder as _, px, uniform_list, AnyElement, App, AppContext as _,
-    Context, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement as _,
+    actions, div, prelude::FluentBuilder as _, px, uniform_list, Anchor, AnyElement, App,
+    AppContext as _, Context, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Pixels, Render, Role, ScrollStrategy, StatefulInteractiveElement as _,
     Styled as _, Subscription, UniformListScrollHandle, Window,
 };
@@ -16,12 +16,18 @@ use gpui_component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
+    popover::Popover,
     resizable::{h_resizable, resizable_panel},
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
 };
 
-use crate::{detail_view::DetailView, shell::Shell, workspace_dialog::WorkspaceDialog};
+use crate::{
+    date_filter::{date_trigger_label, DateFilterMenu, DateMenuMode, MonthStep},
+    detail_view::DetailView,
+    shell::Shell,
+    workspace_dialog::WorkspaceDialog,
+};
 
 #[cfg(test)]
 mod tests;
@@ -36,6 +42,7 @@ struct WorkspaceSnapshot {
 
 pub struct WorkspaceView {
     shell: Shell,
+    date_menu: DateFilterMenu,
     detail: Entity<DetailView>,
     workspace: Option<Workspace>,
     load_error: Option<String>,
@@ -80,6 +87,7 @@ impl WorkspaceView {
         window.focus(&focus, cx);
         let mut view = Self {
             shell: Shell::new(current_month),
+            date_menu: DateFilterMenu::new(current_month),
             detail: cx.new(|_| DetailView::default()),
             workspace: None,
             load_error: None,
@@ -135,11 +143,44 @@ impl WorkspaceView {
 
     fn update_filter(&mut self, update: impl FnOnce(&mut TaskFilter), cx: &mut Context<Self>) {
         self.shell.update_filter(update);
+        self.after_filter_change(cx);
+    }
+
+    fn after_filter_change(&mut self, cx: &mut Context<Self>) {
         self.update_detail(false, cx);
         if self.shell.task_count() > 0 {
             self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
         }
         cx.notify();
+    }
+
+    pub(crate) fn apply_month(&mut self, month: Option<Month>, cx: &mut Context<Self>) {
+        self.date_menu.choose_month(month, &mut self.shell);
+        self.after_filter_change(cx);
+    }
+
+    pub(crate) fn select_date_mode(&mut self, mode: DateMenuMode, cx: &mut Context<Self>) {
+        if self.date_menu.select_mode(mode, &mut self.shell) {
+            self.after_filter_change(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn step_calendar_month(&mut self, step: MonthStep, cx: &mut Context<Self>) {
+        match step {
+            MonthStep::Prev => self.date_menu.prev_calendar_month(),
+            MonthStep::Next => self.date_menu.next_calendar_month(),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn choose_calendar_date(&mut self, date: NaiveDate, cx: &mut Context<Self>) {
+        if self.date_menu.choose_date(date, &mut self.shell) {
+            self.after_filter_change(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// Open the dialog that persists the Workspace repository and reloads on save.
@@ -203,7 +244,7 @@ impl WorkspaceView {
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.background)
-            .child(self.month_menu(cx))
+            .child(self.date_menu(cx))
             .child(self.status_menu(cx))
             .child(self.source_menu(cx))
             .child(
@@ -254,33 +295,38 @@ impl WorkspaceView {
             .on_click(cx.listener(|view, _, window, cx| view.open_workspace_dialog(window, cx)))
     }
 
-    fn month_menu(&self, cx: &Context<Self>) -> impl gpui::IntoElement {
-        let selected = self.shell.filter().month;
-        let options = self.shell.months().to_vec();
+    fn date_menu(&self, cx: &Context<Self>) -> impl gpui::IntoElement {
+        let menu = self.date_menu;
+        let selected_month = self.shell.filter().month;
+        let active_range = self.shell.filter().date_range;
+        let months = self.shell.months().to_vec();
+        let today = Local::now().date_naive();
         let view = cx.weak_entity();
-        dropdown(
-            "month-filter",
-            selected.map_or_else(|| "All months".into(), |month| month.to_string()),
-        )
-        .dropdown_menu(move |mut menu, _, _| {
-            for (month, label) in std::iter::once((None, "All months".into())).chain(
-                options
-                    .iter()
-                    .map(|month| (Some(*month), month.to_string())),
-            ) {
-                let view = view.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(label)
-                        .checked(selected == month)
-                        .on_click(move |_, _, cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                view.update_filter(|filter| filter.month = month, cx)
-                            });
-                        }),
-                );
-            }
-            menu
-        })
+        let open_view = view.clone();
+        Popover::new("date-filter")
+            .anchor(Anchor::TopLeft)
+            .open(menu.is_open())
+            .on_open_change(move |open, _, cx| {
+                let open = *open;
+                let _ = open_view.update(cx, |view, cx| {
+                    view.date_menu.set_open(open, &view.shell);
+                    cx.notify();
+                });
+            })
+            .trigger(dropdown(
+                "date-filter-trigger",
+                date_trigger_label(self.shell.filter()),
+            ))
+            .content(move |_, _, cx| {
+                menu.render_content(
+                    selected_month,
+                    active_range,
+                    &months,
+                    today,
+                    view.clone(),
+                    cx,
+                )
+            })
     }
 
     fn status_menu(&self, cx: &Context<Self>) -> impl gpui::IntoElement {
@@ -444,9 +490,7 @@ impl WorkspaceView {
                         .small()
                         .primary()
                         .label("Switch to All Tasks")
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.update_filter(|filter| filter.month = None, cx)
-                        })),
+                        .on_click(cx.listener(|view, _, _, cx| view.apply_month(None, cx))),
                 )
             })
             .into_any_element()

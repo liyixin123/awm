@@ -3,6 +3,7 @@ use gpui::{
 };
 use gpui_component::Root;
 
+mod date_filter;
 mod detail_view;
 mod preview;
 mod shell;

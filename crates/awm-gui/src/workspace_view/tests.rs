@@ -114,6 +114,130 @@ fn invalid_trace_repository_is_reported_as_a_load_error() {
     assert_eq!(error.path.as_deref(), Some(missing.as_path()));
 }
 
+#[test]
+fn date_range_filtering_end_to_end_checks_boundaries_composition_reclaimable_bytes_and_reload() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let options = workspace_options(root);
+    let current_month: awm_core::Month = "2026-11".parse().unwrap();
+    let mut shell = Shell::new(current_month);
+    let mut menu = crate::date_filter::DateFilterMenu::new(current_month);
+
+    for (date, name, status, tmp) in [
+        ("2026-10-27", "before-range", "completed", Some("old")),
+        ("2026-10-28", "range-start", "completed", Some("draft1")),
+        ("2026-11-04", "range-end", "pending", Some("keep")),
+        ("2026-11-05", "after-range", "completed", Some("draft2")),
+        ("2026-12-01", "december-task", "completed", Some("dec")),
+    ] {
+        let task_dir = root.join("workspace/tasks").join(date).join(name);
+        write_file(
+            &task_dir,
+            "README.md",
+            &format!("# {name}\n- **Date**: {date}\n- **Status**: {status}\n"),
+        );
+        if let Some(contents) = tmp {
+            write_file(&task_dir, "tmp/scratch.txt", contents);
+        }
+    }
+
+    reload(&mut shell, &options);
+    // Startup default shows only current month (2026-11).
+    assert_eq!(shell.task_count(), 2);
+    assert_eq!(shell.reclaimable_bytes(), 6);
+    assert_eq!(
+        crate::date_filter::date_trigger_label(shell.filter()),
+        "2026-11"
+    );
+
+    // Open menu, switch to Range mode, flip to 2026-10, pick end then start (reverse order).
+    menu.set_open(true, &shell);
+    assert!(!menu.select_mode(crate::date_filter::DateMenuMode::Range, &mut shell));
+    assert_eq!(shell.task_count(), 2);
+
+    assert!(!menu.choose_date(
+        chrono::NaiveDate::from_ymd_opt(2026, 11, 4).unwrap(),
+        &mut shell
+    ));
+    assert!(menu.is_open());
+    assert_eq!(shell.task_count(), 2);
+
+    menu.prev_calendar_month();
+    assert_eq!(menu.calendar_month(), "2026-10".parse().unwrap());
+    assert!(menu.choose_date(
+        chrono::NaiveDate::from_ymd_opt(2026, 10, 28).unwrap(),
+        &mut shell
+    ));
+    assert!(!menu.is_open());
+    assert_eq!(
+        crate::date_filter::date_trigger_label(shell.filter()),
+        "2026-10-28 \u{2013} 2026-11-04"
+    );
+    assert_eq!(
+        shell
+            .visible_tasks()
+            .map(|task| task.title.as_str())
+            .collect::<Vec<_>>(),
+        ["range-end", "range-start"]
+    );
+    // Only completed task `range-start` ("draft1", 6 bytes) is safe to reclaim.
+    assert_eq!(shell.reclaimable_bytes(), 6);
+
+    // Compose with status, source, query, and has_tmp.
+    shell.update_filter(|filter| {
+        filter.statuses = vec![awm_core::TaskStatus::Completed];
+        filter.source = Some(awm_core::TaskSource::Trace);
+        filter.query = Some("start".into());
+        filter.has_tmp = true;
+    });
+    assert_eq!(
+        shell
+            .visible_tasks()
+            .map(|task| task.title.as_str())
+            .collect::<Vec<_>>(),
+        ["range-start"]
+    );
+    assert_eq!(shell.reclaimable_bytes(), 6);
+
+    // Reloading workspace preserves active date_range and composes with new files.
+    let new_task = root.join("workspace/tasks/2026-10-31/range-start-extra");
+    write_file(
+        &new_task,
+        "README.md",
+        "# range-start-extra\n- **Date**: 2026-10-31\n- **Status**: completed\n",
+    );
+    write_file(&new_task, "tmp/scratch.txt", "four");
+    reload(&mut shell, &options);
+    assert_eq!(
+        shell
+            .visible_tasks()
+            .map(|task| task.title.as_str())
+            .collect::<Vec<_>>(),
+        ["range-start-extra", "range-start"]
+    );
+    assert_eq!(shell.reclaimable_bytes(), 10);
+
+    // Switching back to By month restores saved_month (2026-11).
+    shell.update_filter(|filter| {
+        filter.statuses.clear();
+        filter.source = None;
+        filter.query = None;
+        filter.has_tmp = false;
+    });
+    menu.set_open(true, &shell);
+    assert!(menu.select_mode(crate::date_filter::DateMenuMode::Month, &mut shell));
+    assert!(menu.is_open());
+    assert_eq!(shell.filter().month, Some(current_month));
+    assert_eq!(shell.filter().date_range, None);
+    assert_eq!(
+        shell
+            .visible_tasks()
+            .map(|task| task.title.as_str())
+            .collect::<Vec<_>>(),
+        ["after-range", "range-end"]
+    );
+}
+
 fn workspace_options(root: &Path) -> WorkspaceOptions {
     let workspace = root.join("workspace");
     fs::create_dir_all(workspace.join("tasks")).unwrap();

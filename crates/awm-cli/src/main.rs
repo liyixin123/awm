@@ -125,6 +125,7 @@ fn list_tasks(workspace: &Workspace, json: bool, args: ListArgs) -> ExitCode {
     let mut scan = scan_workspace(workspace);
     let filter = TaskFilter {
         month: args.month,
+        date_range: None,
         source: args.source,
         statuses: args.statuses,
         query: args.query,
