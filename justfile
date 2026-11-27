@@ -1,5 +1,7 @@
 set windows-shell := ["pwsh.exe", "-NoLogo", "-NoProfile", "-Command"]
 
+python := if os_family() == "windows" { "python" } else { "python3" }
+
 # List available recipes.
 default:
     @just --list
@@ -12,10 +14,13 @@ build:
 build-release:
     cargo build --workspace --release --locked
 
-# Build and package the Windows installer.
-[windows]
+# Build and package AWM for the current platform (Windows Inno Setup / macOS DMG).
 pack *args:
-    python scripts/pack.py {{args}}
+    {{python}} scripts/pack.py {{args}}
+
+# Run packaging script unit tests.
+test-pack:
+    {{python}} -m unittest discover -s scripts -p "test_*.py"
 
 # Type-check all workspace targets.
 check:

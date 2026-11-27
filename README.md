@@ -32,7 +32,8 @@ awm/
 | 命令 | 用途 |
 | --- | --- |
 | `just build` / `just build-release` | 构建整个 workspace 的调试版 / 发布版 |
-| `just pack` | 在 Windows 上编译发布版并生成 Inno Setup 安装包（输出到 `output/`） |
+| `just pack` | 在当前平台编译发布版并打包（Windows 生成 Inno Setup `.exe`，macOS 生成 `.dmg`，输出到 `output/`） |
+| `just test-pack` | 运行跨平台打包脚本的单元测试 |
 | `just check` / `just lint` | 检查所有 Cargo target / 运行 Clippy |
 | `just test` / `just test-core-cli` | 运行全部测试 / 只测试 Core 和 CLI |
 | `just test-gui` | 运行 GUI 逻辑测试，无需启动桌面应用 |
@@ -45,6 +46,19 @@ awm/
 涉及 GUI 的命令需要当前平台的 GPUI 系统依赖，启动桌面应用还需要图形会话。只开发 Core 或 CLI 时可直接运行 `just test-core-cli`。要用 CLI 查看任务列表的 JSON 输出，运行 `cargo run --locked -p awm-cli -- list --json`。
 
 运行 `just test-gui-e2e` 需要登录 macOS 桌面、安装含 Swift 的 Xcode Command Line Tools，并在「系统设置 → 隐私与安全性 → 辅助功能」授权运行测试的终端。测试会创建临时工作区，启动独立的 AWM 进程，通过系统辅助功能找到并按下任务行，再核对详情标题。测试结束后会关闭该进程，临时工作区会随测试清理。
+
+### 跨平台打包
+
+在 Windows 或 macOS 上均可在仓库根目录执行 `just pack`（依赖 Python 3；打包元信息见 [release.toml](./release.toml)），产物统一输出到 `output/`，命名包含平台与架构（如 `awm_<version>_<date>_macos_arm64.dmg` / `awm_<version>_<date>_windows_x64.exe`）：
+
+- **Windows**：需要 Inno Setup 6（`ISCC.exe`）与 Windows SDK 的 `fxc.exe`，默认生成 `.exe` 安装包（含桌面/开始菜单快捷方式与可选加入 `PATH`）。
+- **macOS**：仅依赖系统自带的 `codesign`、`hdiutil`、`ditto`，默认组装 `AWM.app`（同时包含 `awm-gui` 与 `awm` CLI）、执行 ad-hoc 签名（设置 `APPLE_SIGN_IDENTITY` 时改用指定开发者证书），并生成 `.dmg`。将 `AWM.app` 拖入 `/Applications` 后，可将同捆 CLI 软链到 `PATH`：
+
+  ```bash
+  ln -sf "/Applications/AWM.app/Contents/MacOS/awm" /usr/local/bin/awm
+  ```
+
+常用参数：`just pack --zip`（同时生成便携 `.zip`）、`just pack --skip-build`（直接打包已有 `target/release` 产物）、`just pack --no-installer`（跳过 `.exe` / `.dmg`，macOS 下直接导出 `output/AWM.app`）。
 
 ### 配置 GUI 的工作区
 

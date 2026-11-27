@@ -1,4 +1,4 @@
-; installer.iss — Inno Setup 模板 (由 release.py 渲染, 无需手动编辑)
+; installer.iss — Inno Setup 模板 (由 scripts/pack.py 渲染, 无需手动编辑)
 ; 占位符 {{xxx}} 在打包时被 release.toml 中的值替换
 ; 公司字段 AppPublisher 为校验字段, 修改需同步公司校验流程
 
@@ -16,7 +16,7 @@
 #define AppPublisher "{{company}}"
 
 [Setup]
-; Unique app ID (每个项目固定, 来自 release.toml [project].app_id)
+; Unique app ID (每个项目固定, 来自 release.toml [windows].app_id)
 AppId={{app_id}}
 AppName={#MyAppName}
 AppVersion={#AppVersion}
@@ -27,12 +27,14 @@ AppUpdatesURL={#MyAppURL}
 DefaultDirName={{default_dir}}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
-; release.py 会将产物写入项目配置的输出目录。
+; scripts/pack.py 会将产物写入项目配置的输出目录。
 OutputDir=..
 OutputBaseFilename={{package_name}}
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
+{{setup_icon_entry}}
+UninstallDisplayIcon={app}\{#MyAppExeName}
 ; 防止重复安装
 AppMutex={#MyAppName}_Mutex
 

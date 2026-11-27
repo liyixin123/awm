@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>{{display_name}}</string>
+    <key>CFBundleExecutable</key>
+    <string>{{main_bin}}</string>
+    <key>CFBundleIdentifier</key>
+    <string>{{bundle_id}}</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>{{bundle_name}}</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>{{version}}</string>
+    <key>CFBundleVersion</key>
+    <string>{{build_version}}</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>{{min_system_version}}</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>{{copyright}}</string>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>{{icon_entry}}
+</dict>
+</plist>
