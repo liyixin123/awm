@@ -12,6 +12,11 @@ build:
 build-release:
     cargo build --workspace --release --locked
 
+# Build and package the Windows installer.
+[windows]
+pack *args:
+    python scripts/pack.py {{args}}
+
 # Type-check all workspace targets.
 check:
     cargo check --workspace --all-targets --locked

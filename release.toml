@@ -1,0 +1,30 @@
+# release.toml — AWM 发布与打包配置
+# Cargo.toml 的 [workspace.package].version 为版本唯一真相源
+
+[project]
+name = "awm"
+company = "liyixin123"
+homepage = "https://github.com/liyixin123/awm"
+default_dir = "{autopf}\\{#MyAppName}"
+app_id = "45BD07E9-72F3-4531-8575-919F2B984CE9"
+output_dir = "output"
+
+[binaries]
+# 主程序放首位，用作桌面和开始菜单主快捷方式
+include = ["awm-gui", "awm"]
+exclude = []
+
+[files]
+extra = ["README.md"]
+
+[packaging]
+naming = "tool"
+custom_id = ""
+
+[release]
+tag_prefix = "v"
+changelog_file = "ChangeLog.md"
+commit_message = "chore(release): 发布 {tag}"
+
+[installer]
+enabled = true

@@ -32,6 +32,7 @@ awm/
 | 命令 | 用途 |
 | --- | --- |
 | `just build` / `just build-release` | 构建整个 workspace 的调试版 / 发布版 |
+| `just pack` | 在 Windows 上编译发布版并生成 Inno Setup 安装包（输出到 `output/`） |
 | `just check` / `just lint` | 检查所有 Cargo target / 运行 Clippy |
 | `just test` / `just test-core-cli` | 运行全部测试 / 只测试 Core 和 CLI |
 | `just test-gui` | 运行 GUI 逻辑测试，无需启动桌面应用 |
