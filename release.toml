@@ -3,8 +3,8 @@
 
 [project]
 name = "awm"
-company = "liyixin123"
-homepage = "https://github.com/liyixin123/awm"
+company = "ISVision(Hangzhou) Technology Co., Ltd"
+homepage = "http://www.isv-tech.com/"
 default_dir = "{autopf}\\{#MyAppName}"
 app_id = "45BD07E9-72F3-4531-8575-919F2B984CE9"
 output_dir = "output"
