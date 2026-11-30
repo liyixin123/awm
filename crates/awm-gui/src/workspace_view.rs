@@ -1,8 +1,9 @@
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use awm_core::{
-    scan_workspace, task_cleanup_plan, CleanupOptions, Month, ScanResult, TaskFilter, TaskSource,
-    TaskStatus, TaskSummary, Workspace, WorkspaceError, WorkspaceOptions,
+    scan_workspace, task_cleanup_plan, update_task_tags, workspace_stats, CleanupOptions, Month,
+    ScanResult, TagEditError, TagEditOp, TagGroupStats, TaskFilter, TaskSource, TaskStatus,
+    TaskSummary, Workspace, WorkspaceError, WorkspaceOptions,
 };
 use chrono::{Local, NaiveDate};
 use gpui::{
@@ -26,25 +27,31 @@ use crate::{
     date_filter::{date_trigger_label, DateFilterMenu, DateMenuMode, MonthStep},
     detail_view::DetailView,
     shell::Shell,
+    tag_ui::task_row_tags,
     workspace_dialog::WorkspaceDialog,
 };
 
+mod tags;
 #[cfg(test)]
 mod tests;
 
 actions!(awm, [RefreshWorkspace]);
 
 struct WorkspaceSnapshot {
-    workspace: Workspace,
+    workspace: Arc<Workspace>,
     scan: ScanResult,
     reclaimable_by_task: HashMap<String, u64>,
+    tag_catalog: Vec<TagGroupStats>,
 }
 
 pub struct WorkspaceView {
     shell: Shell,
     date_menu: DateFilterMenu,
     detail: Entity<DetailView>,
-    workspace: Option<Workspace>,
+    tags: tags::TagPanels,
+    editing_tags: bool,
+    tag_catalog: Vec<TagGroupStats>,
+    workspace: Option<Arc<Workspace>>,
     load_error: Option<String>,
     loading: bool,
     refresh_queued: bool,
@@ -85,10 +92,14 @@ impl WorkspaceView {
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let workspace_view = cx.weak_entity();
         let mut view = Self {
             shell: Shell::new(current_month),
             date_menu: DateFilterMenu::new(current_month),
-            detail: cx.new(|_| DetailView::default()),
+            detail: cx.new(|cx| DetailView::new(workspace_view, window, cx)),
+            tags: tags::TagPanels::new(window, cx),
+            editing_tags: false,
+            tag_catalog: Vec::new(),
             workspace: None,
             load_error: None,
             loading: false,
@@ -107,12 +118,13 @@ impl WorkspaceView {
     fn refresh(&mut self, manual: bool, cx: &mut Context<Self>) {
         self.manual_refresh |= manual;
         cx.notify();
-        if self.loading {
+        if self.loading || self.editing_tags {
             self.refresh_queued = true;
             return;
         }
 
         self.loading = true;
+        self.detail.update(cx, |_, cx| cx.notify());
         let scan = cx
             .background_executor()
             .spawn(async { load_workspace(&WorkspaceOptions::default()) });
@@ -125,20 +137,25 @@ impl WorkspaceView {
                     return;
                 }
                 match result {
-                    Ok(snapshot) => {
-                        view.workspace = Some(snapshot.workspace);
-                        view.shell
-                            .replace_scan(snapshot.scan, snapshot.reclaimable_by_task);
-                        view.update_detail(true, cx);
-                        view.load_error = None;
-                    }
+                    Ok(snapshot) => view.publish_snapshot(snapshot, cx),
                     Err(error) => view.load_error = Some(error.to_string()),
                 }
                 view.manual_refresh = false;
+                view.detail.update(cx, |_, cx| cx.notify());
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn publish_snapshot(&mut self, snapshot: WorkspaceSnapshot, cx: &mut Context<Self>) {
+        self.workspace = Some(snapshot.workspace);
+        self.tag_catalog = snapshot.tag_catalog;
+        self.shell
+            .replace_scan(snapshot.scan, snapshot.reclaimable_by_task);
+        self.update_detail(true, cx);
+        self.refresh_tag_stats(cx);
+        self.load_error = None;
     }
 
     fn update_filter(&mut self, update: impl FnOnce(&mut TaskFilter), cx: &mut Context<Self>) {
@@ -147,6 +164,11 @@ impl WorkspaceView {
     }
 
     fn after_filter_change(&mut self, cx: &mut Context<Self>) {
+        self.refresh_tag_stats(cx);
+        self.sync_filtered_tasks(cx);
+    }
+
+    fn sync_filtered_tasks(&self, cx: &mut Context<Self>) {
         self.update_detail(false, cx);
         if self.shell.task_count() > 0 {
             self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
@@ -212,19 +234,9 @@ impl WorkspaceView {
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let theme = cx.theme();
-        let stats = format!(
-            "{} {} · {} reclaimable",
-            self.shell.task_count(),
-            if self.shell.task_count() == 1 {
-                "Task"
-            } else {
-                "Tasks"
-            },
-            format_bytes(self.shell.reclaimable_bytes()),
-        );
-        let badge = Button::new("has-tmp")
+        let has_tmp = Button::new("has-tmp")
             .small()
-            .label(stats)
+            .label("Has tmp")
             .tooltip(if self.shell.filter().has_tmp {
                 "Show Tasks with and without temporary artifacts"
             } else {
@@ -247,6 +259,7 @@ impl WorkspaceView {
             .child(self.date_menu(cx))
             .child(self.status_menu(cx))
             .child(self.source_menu(cx))
+            .child(self.tag_filter(cx))
             .child(
                 div().flex_1().min_w(px(100.)).pr_2().child(
                     Input::new(&self.search)
@@ -255,7 +268,8 @@ impl WorkspaceView {
                         .prefix(Icon::new(IconName::Search)),
                 ),
             )
-            .child(badge)
+            .child(has_tmp)
+            .child(self.stats_popover(cx))
             .child(
                 Button::new("refresh")
                     .small()
@@ -409,13 +423,18 @@ impl WorkspaceView {
 
     fn task_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let content = if self.shell.task_count() > 0 {
+            let row_height = if self.shell.visible_tasks().any(|task| !task.tags.is_empty()) {
+                px(87.)
+            } else {
+                px(65.)
+            };
             uniform_list(
                 "task-list",
                 self.shell.task_count(),
-                cx.processor(|view, range: Range<usize>, _, cx| {
+                cx.processor(move |view, range: Range<usize>, _, cx| {
                     range
                         .filter_map(|index| view.shell.visible_task(index))
-                        .map(|task| view.task_row(task, cx))
+                        .map(|task| view.task_row(task, row_height, cx))
                         .collect::<Vec<_>>()
                 }),
             )
@@ -496,7 +515,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn task_row(&self, task: &TaskSummary, cx: &Context<Self>) -> AnyElement {
+    fn task_row(&self, task: &TaskSummary, height: Pixels, cx: &Context<Self>) -> AnyElement {
         let id = task.id.clone();
         let theme = cx.theme();
         let active = self
@@ -504,13 +523,14 @@ impl WorkspaceView {
             .selected()
             .is_some_and(|selected| selected.id == task.id);
         let warning = task.warnings.join("\n");
+        let (tags, extra_tags) = task_row_tags(&task.tags);
         let row_id = gpui::SharedString::from(format!("task:{}", task.id));
         v_flex()
             .id(row_id.clone())
             .role(Role::Button)
             .accessibility_id(row_id)
             .aria_label(task.title.clone())
-            .h(px(65.))
+            .h(height)
             .w_full()
             .justify_center()
             .gap_1()
@@ -589,6 +609,9 @@ impl WorkspaceView {
                         ))
                     }),
             )
+            .when(!tags.is_empty(), |row| {
+                row.child(self.task_row_tag_chips(tags, extra_tags, cx))
+            })
             .into_any_element()
     }
 
@@ -596,9 +619,8 @@ impl WorkspaceView {
         if let Some(task) = self.shell.selected() {
             self.detail
                 .update(cx, |view, cx| view.set_task(task, refresh, cx));
-        } else if refresh {
-            self.detail
-                .update(cx, |view, _| *view = DetailView::default());
+        } else {
+            self.detail.update(cx, |view, cx| view.hide(refresh, cx));
         }
     }
 
@@ -691,7 +713,34 @@ impl Render for WorkspaceView {
 
 fn load_workspace(options: &WorkspaceOptions) -> Result<WorkspaceSnapshot, WorkspaceError> {
     let workspace = Workspace::discover(options)?;
+    Ok(scan_snapshot(Arc::new(workspace)))
+}
+
+fn edit_tags_and_rescan(
+    workspace: Arc<Workspace>,
+    task: &TaskSummary,
+    op: TagEditOp,
+) -> (Option<WorkspaceSnapshot>, Option<String>) {
+    let error = update_task_tags(&workspace, task, op).err();
+    // A two-file edit can fail after one file has changed. Reload that state too.
+    let rescan = error
+        .as_ref()
+        .is_none_or(|error| !error.written_paths().is_empty());
+    let snapshot = rescan.then(|| scan_snapshot(workspace));
+    (snapshot, error.as_ref().map(tag_edit_message))
+}
+
+fn tag_edit_message(error: &TagEditError) -> String {
+    match error.code() {
+        "missing_frontmatter" => "请先将 README.md 迁移为 YAML Frontmatter。".into(),
+        "missing_trace" => "此任务没有可编辑的留痕。".into(),
+        _ => error.to_string(),
+    }
+}
+
+fn scan_snapshot(workspace: Arc<Workspace>) -> WorkspaceSnapshot {
     let mut scan = scan_workspace(&workspace);
+    let tag_catalog = workspace_stats(&workspace, &scan.tasks).tag_catalog();
     let cleanup = task_cleanup_plan(
         scan.tasks.iter().filter(|task| task.tmp_bytes > 0),
         &CleanupOptions::default(),
@@ -707,11 +756,12 @@ fn load_workspace(options: &WorkspaceOptions) -> Result<WorkspaceSnapshot, Works
     scan.warnings.extend(cleanup.warnings);
     scan.warnings.sort();
     scan.warnings.dedup();
-    Ok(WorkspaceSnapshot {
+    WorkspaceSnapshot {
         workspace,
         scan,
         reclaimable_by_task,
-    })
+        tag_catalog,
+    }
 }
 
 fn dropdown(id: &'static str, label: impl Into<gpui::SharedString>) -> Button {
