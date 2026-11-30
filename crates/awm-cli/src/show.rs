@@ -1,7 +1,7 @@
-use crate::{print_json, Envelope};
+use crate::{command_error, print_json, task_resolve_error, Envelope};
 use awm_core::{
-    resolve_task, scan_workspace, task_context, task_inventory, ArtifactFile, TaskInventory,
-    TaskResolveError, TaskSummary, Workspace, WorkspaceError,
+    resolve_task, scan_workspace, task_context, task_inventory, ArtifactFile, TagColor,
+    TaskInventory, TaskSummary, Workspace,
 };
 use clap::Args;
 use serde::Serialize;
@@ -21,10 +21,20 @@ pub(super) struct ShowArgs {
 struct ShowData<'a> {
     task: &'a TaskSummary,
     files: TaskInventory,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tag_groups: Vec<TaskTagGroup<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     readme: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     workflow_fields: Option<Map<String, Value>>,
+}
+
+#[derive(Serialize)]
+struct TaskTagGroup<'a> {
+    tag: &'a str,
+    group_id: &'a str,
+    label: &'a str,
+    color: TagColor,
 }
 
 pub(super) fn show_task(workspace: &Workspace, json: bool, args: ShowArgs) -> ExitCode {
@@ -33,7 +43,14 @@ pub(super) fn show_task(workspace: &Workspace, json: bool, args: ShowArgs) -> Ex
     warnings.extend(scan.warnings);
     let task = match resolve_task(&scan.tasks, &args.target) {
         Ok(task) => task,
-        Err(error) => return show_error(workspace, json, &warnings, &args.target, error),
+        Err(error) => {
+            return command_error(
+                workspace,
+                json,
+                &warnings,
+                &task_resolve_error(&args.target, error),
+            );
+        }
     };
 
     let mut files = task_inventory(task);
@@ -52,6 +69,19 @@ pub(super) fn show_task(workspace: &Workspace, json: bool, args: ShowArgs) -> Ex
     let data = ShowData {
         task,
         files,
+        tag_groups: task
+            .tags
+            .iter()
+            .filter_map(|tag| {
+                let group = workspace.tag_dictionary.as_ref()?.group_for(tag)?;
+                Some(TaskTagGroup {
+                    tag,
+                    group_id: &group.id,
+                    label: &group.label,
+                    color: group.color,
+                })
+            })
+            .collect(),
         readme: context.readme,
         workflow_fields: context.workflow_fields,
     };
@@ -73,46 +103,6 @@ pub(super) fn show_task(workspace: &Workspace, json: bool, args: ShowArgs) -> Ex
     ExitCode::SUCCESS
 }
 
-fn show_error(
-    workspace: &Workspace,
-    json: bool,
-    warnings: &[String],
-    target: &str,
-    error: TaskResolveError,
-) -> ExitCode {
-    let (code, message) = match error {
-        TaskResolveError::NotFound => ("task_not_found", format!("Task {target:?} was not found")),
-        TaskResolveError::Ambiguous(candidates) => (
-            "ambiguous_task",
-            format!(
-                "Task target {target:?} matches multiple Tasks: {}",
-                candidates
-                    .iter()
-                    .map(|id| format!("{id:?}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        ),
-    };
-    let error = WorkspaceError {
-        code,
-        message,
-        path: None,
-    };
-    if json {
-        let _ = print_json(&Envelope::<()> {
-            schema_version: 1,
-            workspace,
-            data: None,
-            warnings,
-            error: Some(&error),
-        });
-    } else {
-        eprintln!("error: {error}");
-    }
-    ExitCode::FAILURE
-}
-
 fn print_details(data: &ShowData<'_>) {
     let task = data.task;
     println!("{}", task.title.escape_debug());
@@ -120,6 +110,18 @@ fn print_details(data: &ShowData<'_>) {
     println!("  Date: {}", task.date);
     println!("  Status: {}", task.status);
     println!("  Source: {}", task.source.as_str());
+    if task.tags.is_empty() {
+        println!("  Tags: (none)");
+    } else {
+        println!("  Tags");
+        for tag in &task.tags {
+            print!("    {}", tag.escape_debug());
+            if let Some(group) = data.tag_groups.iter().find(|group| group.tag == tag) {
+                print!(" ({})", group.label.escape_debug());
+            }
+            println!();
+        }
+    }
     for (label, value) in [
         ("Created", task.created_at.as_deref()),
         ("Updated", task.updated_at.as_deref()),

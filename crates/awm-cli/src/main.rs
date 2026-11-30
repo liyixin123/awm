@@ -1,12 +1,13 @@
 mod cleanup;
 mod show;
 mod stats;
+mod tag;
 
 use awm_core::{
-    scan_workspace, Month, TaskFilter, TaskSource, TaskStatus, Workspace, WorkspaceError,
-    WorkspaceOptions,
+    scan_workspace, Month, TagMatchMode, TaskFilter, TaskResolveError, TaskSource, TaskStatus,
+    Workspace, WorkspaceError, WorkspaceOptions,
 };
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -32,6 +33,10 @@ enum Command {
     Show(show::ShowArgs),
     /// Summarize Tasks, storage, and global scratch usage
     Stats(stats::StatsArgs),
+    /// List tags used by Tasks in the Workspace
+    Tags(stats::StatsArgs),
+    /// Update the tags on a Task
+    Tag(tag::TagArgs),
     /// List reclaimable scratch files in a read-only plan
     CleanupPlan(cleanup::CleanupArgs),
 }
@@ -48,12 +53,32 @@ struct ListArgs {
     /// Show Tasks with any of the specified statuses
     #[arg(long = "status", value_delimiter = ',', value_name = "STATUS", value_parser = parse_status)]
     statuses: Vec<TaskStatus>,
-    /// Search title, summary, Workflow Type, and Workflow Record ID
+    /// Search title, summary, Workflow Type, Workflow Record ID, and tags
     #[arg(long, value_name = "TEXT")]
     query: Option<String>,
     /// Show Tasks with non-empty temporary artifacts
     #[arg(long)]
     has_tmp: bool,
+    /// Filter by tags (comma-separated or repeatable)
+    #[arg(
+        long = "tag",
+        value_delimiter = ',',
+        value_name = "TAG",
+        conflicts_with = "untagged"
+    )]
+    tags: Vec<String>,
+    /// Require all selected tags or any selected tag
+    #[arg(long, value_enum, default_value = "all")]
+    tag_mode: ListTagMode,
+    /// Show only Tasks without tags
+    #[arg(long)]
+    untagged: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ListTagMode {
+    All,
+    Any,
 }
 
 fn parse_status(value: &str) -> Result<TaskStatus, &'static str> {
@@ -89,13 +114,18 @@ fn print_json<T: Serialize>(envelope: &Envelope<'_, T>) -> ExitCode {
     }
 }
 
-fn workspace_error(error: &WorkspaceError, json: bool) -> ExitCode {
+fn command_error(
+    workspace: &Workspace,
+    json: bool,
+    warnings: &[String],
+    error: &WorkspaceError,
+) -> ExitCode {
     if json {
         let _ = print_json(&Envelope::<()> {
             schema_version: 1,
-            workspace: &Workspace::default(),
+            workspace,
             data: None,
-            warnings: &[],
+            warnings,
             error: Some(error),
         });
     } else {
@@ -104,19 +134,43 @@ fn workspace_error(error: &WorkspaceError, json: bool) -> ExitCode {
     ExitCode::FAILURE
 }
 
+fn task_resolve_error(target: &str, error: TaskResolveError) -> WorkspaceError {
+    let (code, message) = match error {
+        TaskResolveError::NotFound => ("task_not_found", format!("Task {target:?} was not found")),
+        TaskResolveError::Ambiguous(candidates) => (
+            "ambiguous_task",
+            format!(
+                "Task target {target:?} matches multiple Tasks: {}",
+                candidates
+                    .iter()
+                    .map(|id| format!("{id:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ),
+    };
+    WorkspaceError {
+        code,
+        message,
+        path: None,
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let workspace = match Workspace::discover(&WorkspaceOptions {
         workspace: cli.workspace,
     }) {
         Ok(workspace) => workspace,
-        Err(error) => return workspace_error(&error, cli.json),
+        Err(error) => return command_error(&Workspace::default(), cli.json, &[], &error),
     };
 
     match cli.command {
         Command::List(args) => list_tasks(&workspace, cli.json, args),
         Command::Show(args) => show::show_task(&workspace, cli.json, args),
         Command::Stats(args) => stats::run(&workspace, cli.json, args),
+        Command::Tags(args) => stats::run_tags(&workspace, cli.json, args),
+        Command::Tag(args) => tag::run(&workspace, cli.json, args),
         Command::CleanupPlan(args) => cleanup::run(&workspace, cli.json, args),
     }
 }
@@ -130,7 +184,12 @@ fn list_tasks(workspace: &Workspace, json: bool, args: ListArgs) -> ExitCode {
         statuses: args.statuses,
         query: args.query,
         has_tmp: args.has_tmp,
-        ..TaskFilter::default()
+        tags: args.tags,
+        tag_mode: match args.tag_mode {
+            ListTagMode::All => TagMatchMode::All,
+            ListTagMode::Any => TagMatchMode::Any,
+        },
+        untagged: args.untagged,
     };
     scan.tasks.retain(|task| filter.matches(task));
     let mut warnings = workspace.warnings.clone();
@@ -153,12 +212,17 @@ fn list_tasks(workspace: &Workspace, json: bool, args: ListArgs) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    let tag_header = if scan.tasks.iter().any(|task| !task.tags.is_empty()) {
+        " [TAGS]"
+    } else {
+        ""
+    };
     println!(
-        "{:<10} {:<12} {:<8} {:>6} {:>9} {:>9} {:>11} {:>4}  ID  TITLE",
+        "{:<10} {:<12} {:<8} {:>6} {:>9} {:>9} {:>11} {:>4}  ID  TITLE{tag_header}",
         "DATE", "STATUS", "SOURCE", "FILES", "RAW BYTES", "TMP BYTES", "FINAL BYTES", "WARN"
     );
     for task in scan.tasks {
-        println!(
+        print!(
             "{:<10} {:<12} {:<8} {:>6} {:>9} {:>9} {:>11} {:>4}  {}  {}",
             task.date,
             task.status.as_str(),
@@ -171,6 +235,22 @@ fn list_tasks(workspace: &Workspace, json: bool, args: ListArgs) -> ExitCode {
             task.id.escape_debug(),
             task.title.escape_debug(),
         );
+        if !task.tags.is_empty() {
+            const VISIBLE_TAGS: usize = 3;
+            let display = task
+                .tags
+                .iter()
+                .take(VISIBLE_TAGS)
+                .map(|tag| tag.escape_debug().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            print!("  [{display}");
+            if task.tags.len() > VISIBLE_TAGS {
+                print!(", +{}", task.tags.len() - VISIBLE_TAGS);
+            }
+            print!("]");
+        }
+        println!();
     }
     ExitCode::SUCCESS
 }
