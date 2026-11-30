@@ -7,7 +7,7 @@ use awm_core::{
 use gpui::{
     div, prelude::FluentBuilder as _, ClipboardItem, Context, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window,
+    Styled as _, Task, WeakEntity, Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
@@ -22,8 +22,10 @@ use serde_json::{Map, Value};
 
 use crate::{
     preview::{exact_path, FilePreview, PreviewContent, PREVIEW_LIMIT},
-    workspace_view::{chip, format_bytes, status_color, status_label},
+    workspace_view::{chip, format_bytes, status_color, status_label, WorkspaceView},
 };
+
+mod tags;
 
 struct DetailSnapshot {
     inventory: TaskInventory,
@@ -91,7 +93,6 @@ impl ReportKey {
     }
 }
 
-#[derive(Default)]
 pub struct DetailView {
     task: Option<TaskSummary>,
     snapshot: Option<DetailSnapshot>,
@@ -101,20 +102,53 @@ pub struct DetailView {
     action_notice: Option<&'static str>,
     load_task: Option<Task<()>>,
     preview_task: Option<Task<()>>,
+    tag_editor: tags::TagEditor,
 }
 
 impl DetailView {
+    pub fn new(
+        workspace: WeakEntity<WorkspaceView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            task: None,
+            snapshot: None,
+            tab: DetailTab::default(),
+            report: None,
+            preview: None,
+            action_notice: None,
+            load_task: None,
+            preview_task: None,
+            tag_editor: tags::TagEditor::new(workspace, window, cx),
+        }
+    }
+
+    pub fn hide(&mut self, refreshed: bool, cx: &mut Context<Self>) {
+        self.tag_editor.close();
+        if refreshed {
+            self.task = None;
+            self.snapshot = None;
+            self.load_task = None;
+            self.preview = None;
+            self.preview_task = None;
+        }
+        cx.notify();
+    }
+
     pub fn set_task(&mut self, task: &TaskSummary, refresh: bool, cx: &mut Context<Self>) {
-        let changed = self
-            .task
-            .as_ref()
-            .is_none_or(|current| current.id != task.id);
+        let changed = self.task.as_ref().is_none_or(|current| {
+            current.id != task.id
+                || current.trace_dir != task.trace_dir
+                || current.workflow_dir != task.workflow_dir
+        });
         if !changed && !refresh {
             return;
         }
         if changed {
             self.tab = DetailTab::Overview;
             self.report = None;
+            self.tag_editor.reset();
         }
         let task = task.clone();
         self.task = Some(task.clone());
@@ -247,6 +281,7 @@ impl DetailView {
             .when_some(task.workflow_record_id.as_ref(), |header, id| {
                 header.child(div().text_sm().child(format!("Workflow Record ID · {id}")))
             })
+            .child(self.editable_tags(task, cx))
             .when(!warnings.is_empty(), |header| {
                 let count = warnings.len();
                 header.child(

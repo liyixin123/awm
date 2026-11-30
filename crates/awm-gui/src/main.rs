@@ -7,6 +7,7 @@ mod date_filter;
 mod detail_view;
 mod preview;
 mod shell;
+mod tag_ui;
 mod workspace_dialog;
 mod workspace_view;
 

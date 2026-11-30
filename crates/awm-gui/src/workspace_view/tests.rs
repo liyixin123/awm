@@ -256,3 +256,216 @@ fn write_file(root: &Path, relative: &str, contents: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, contents).unwrap();
 }
+
+#[test]
+fn tag_filter_counts_use_the_non_tag_baseline_and_stats_use_visible_tasks() {
+    use crate::tag_ui::FilterTagCounts;
+    use awm_core::{workspace_stats, DateRange, TagMatchMode, TaskSource, TaskStatus};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let options = workspace_options(fixture.path());
+    let root = options.workspace.as_deref().unwrap();
+    write_file(
+        root,
+        "config/tags.json",
+        r#"{"schema_version":1,"groups":[{"id":"activity","label":"活动类型","description":"","exclusive_hint":false,"color":"blue","tags":[{"name":"Review","description":""},{"name":"Recommended","description":""}]}]}"#,
+    );
+    for (date, name, title, status, tags, tmp) in [
+        (
+            "2026-11-06",
+            "both",
+            "Work both",
+            "completed",
+            "[REVIEW, Focus]",
+            true,
+        ),
+        (
+            "2026-11-06",
+            "review",
+            "Work review",
+            "completed",
+            "[review]",
+            true,
+        ),
+        (
+            "2026-11-07",
+            "neither",
+            "Work untagged",
+            "completed",
+            "[]",
+            true,
+        ),
+        (
+            "2026-11-07",
+            "no-tmp",
+            "Work no tmp",
+            "completed",
+            "[review]",
+            false,
+        ),
+        (
+            "2026-11-07",
+            "pending",
+            "Work pending",
+            "pending",
+            "[review]",
+            true,
+        ),
+        (
+            "2026-11-07",
+            "other-title",
+            "Outside query",
+            "completed",
+            "[review]",
+            true,
+        ),
+        (
+            "2026-11-08",
+            "outside-range",
+            "Work outside",
+            "completed",
+            "[Offscreen]",
+            true,
+        ),
+    ] {
+        let path = root.join("tasks").join(date).join(name);
+        write_file(
+            &path,
+            "README.md",
+            &format!("---\ndate: {date}\nstatus: {status}\ntags: {tags}\n---\n# {title}\n"),
+        );
+        if tmp {
+            write_file(&path, "tmp/scratch.txt", "draft");
+        }
+    }
+
+    let snapshot = load_workspace(&options).unwrap();
+    assert_eq!(snapshot.tag_catalog[0].label, "活动类型");
+    assert_eq!(snapshot.tag_catalog[1].label, "其他");
+    assert!(snapshot.tag_catalog[0]
+        .tags
+        .iter()
+        .any(|tag| tag.tag == "Recommended"));
+    assert!(snapshot.tag_catalog[1]
+        .tags
+        .iter()
+        .any(|tag| tag.tag == "Offscreen"));
+    let mut shell = Shell::new("2026-11".parse().unwrap());
+    shell.replace_scan(snapshot.scan, snapshot.reclaimable_by_task);
+    shell.set_date_range(DateRange::inclusive(
+        "2026-11-06".parse().unwrap(),
+        "2026-11-07".parse().unwrap(),
+    ));
+    shell.update_filter(|filter| {
+        filter.source = Some(TaskSource::Trace);
+        filter.statuses = vec![TaskStatus::Completed];
+        filter.query = Some("Work".into());
+        filter.has_tmp = true;
+    });
+
+    shell.add_tag("Review");
+    shell.add_tag("focus");
+    let baseline_counts = || {
+        FilterTagCounts::from_stats(
+            workspace_stats(&snapshot.workspace, shell.tag_baseline_tasks()).stats,
+        )
+    };
+    let counts = baseline_counts();
+    assert_eq!(counts.count("rEvIeW"), 2);
+    assert_eq!(counts.count("focus"), 1);
+    assert_eq!(counts.count("Recommended"), 0);
+    assert_eq!(counts.count("Offscreen"), 0);
+    assert_eq!(counts.untagged, 1);
+
+    let stats = workspace_stats(&snapshot.workspace, shell.visible_tasks());
+    assert_eq!(stats.stats.total_tasks, 1);
+    assert_eq!(stats.stats.by_status.completed, 1);
+    assert_eq!(stats.stats.untagged_tasks, 0);
+    assert_eq!(stats.tag_groups()[0].tags[0].task_share(1), 1.0);
+
+    shell.update_filter(|filter| filter.tag_mode = TagMatchMode::Any);
+    assert_eq!(shell.task_count(), 2);
+    shell.drill_down_to_tag("Focus");
+    assert_eq!(shell.filter().tags, ["Focus"]);
+    assert_eq!(shell.filter().tag_mode, TagMatchMode::Any);
+    assert_eq!(shell.task_count(), 1);
+    shell.set_untagged(true);
+    assert_eq!(shell.visible_tasks().next().unwrap().title, "Work untagged");
+    assert_eq!(shell.tag_baseline_tasks().count(), 3);
+    shell.clear_tag_filter();
+    assert_eq!(shell.task_count(), 3);
+}
+
+#[test]
+fn editing_rescans_selection_catalog_and_filtered_stats_without_a_dictionary() {
+    use super::edit_tags_and_rescan;
+    use awm_core::{workspace_stats, TagEditOp};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let options = workspace_options(fixture.path());
+    let root = options.workspace.as_deref().unwrap();
+    let readme = "tasks/2026-11-23/modern/README.md";
+    let legacy = "tasks/2026-11-23/legacy/README.md";
+    write_file(
+        root,
+        readme,
+        "---\ndate: 2026-11-23\nstatus: pending\ntags: [Review]\n---\n# Modern task\n",
+    );
+    write_file(root, legacy, "# Legacy task\n- **Date**: 2026-11-23\n");
+    let snapshot = load_workspace(&options).unwrap();
+    assert!(snapshot.scan.warnings.is_empty());
+    assert_eq!(snapshot.tag_catalog[0].label, "其他");
+    assert_eq!(snapshot.tag_catalog[0].color, None);
+
+    let mut shell = Shell::new("2026-11".parse().unwrap());
+    shell.replace_scan(snapshot.scan, snapshot.reclaimable_by_task);
+    shell.add_tag("review");
+    shell.select("trace:2026-11-23/modern");
+    let (updated, error) = edit_tags_and_rescan(
+        snapshot.workspace,
+        shell.selected().unwrap(),
+        TagEditOp::Add(vec!["新标签".into()]),
+    );
+    assert_eq!(error, None);
+    let updated = updated.unwrap();
+    shell.replace_scan(updated.scan, updated.reclaimable_by_task);
+    let selected = shell.selected().unwrap();
+    assert_eq!(selected.tags, ["Review", "新标签"]);
+    assert!(selected.updated_at.is_some());
+    assert_eq!(updated.tag_catalog[0].tags.len(), 2);
+    assert_eq!(
+        workspace_stats(&updated.workspace, shell.visible_tasks())
+            .stats
+            .by_tag
+            .len(),
+        2
+    );
+    assert!(fs::read_to_string(root.join(readme))
+        .unwrap()
+        .ends_with("# Modern task\n"));
+
+    let (updated, error) = edit_tags_and_rescan(
+        updated.workspace,
+        selected,
+        TagEditOp::Remove(vec!["review".into()]),
+    );
+    assert_eq!(error, None);
+    let updated = updated.unwrap();
+    shell.replace_scan(updated.scan, updated.reclaimable_by_task);
+    assert_eq!(shell.task_count(), 0);
+    assert!(shell.selected().is_none());
+    assert_eq!(updated.tag_catalog[0].tags[0].tag, "新标签");
+    shell.clear_tag_filter();
+    assert_eq!(shell.selected().unwrap().tags, ["新标签"]);
+
+    shell.select("trace:2026-11-23/legacy");
+    let original = fs::read(root.join(legacy)).unwrap();
+    let (updated, error) = edit_tags_and_rescan(
+        updated.workspace,
+        shell.selected().unwrap(),
+        TagEditOp::Add(vec!["Review".into()]),
+    );
+    assert!(updated.is_none());
+    assert!(error.unwrap().contains("YAML Frontmatter"));
+    assert_eq!(fs::read(root.join(legacy)).unwrap(), original);
+}

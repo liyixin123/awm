@@ -115,6 +115,57 @@ impl Shell {
         self.apply_filter();
     }
 
+    pub fn add_tag(&mut self, tag: &str) {
+        self.update_filter(|filter| {
+            filter.untagged = false;
+            if !filter.tags.iter().any(|selected| tag_eq(selected, tag)) {
+                filter.tags.push(tag.to_owned());
+            }
+        });
+    }
+
+    pub fn toggle_tag(&mut self, tag: &str) {
+        if self
+            .filter
+            .tags
+            .iter()
+            .any(|selected| tag_eq(selected, tag))
+        {
+            self.update_filter(|filter| filter.tags.retain(|selected| !tag_eq(selected, tag)));
+        } else {
+            self.add_tag(tag);
+        }
+    }
+
+    pub fn set_untagged(&mut self, enabled: bool) {
+        self.update_filter(|filter| {
+            filter.untagged = enabled;
+            if enabled {
+                filter.tags.clear();
+            }
+        });
+    }
+
+    pub fn clear_tag_filter(&mut self) {
+        self.update_filter(clear_tag_selection);
+    }
+
+    pub fn drill_down_to_tag(&mut self, tag: &str) {
+        self.update_filter(|filter| {
+            filter.untagged = false;
+            filter.tags = vec![tag.to_owned()];
+        });
+    }
+
+    pub fn tag_baseline_tasks(&self) -> impl Iterator<Item = &TaskSummary> {
+        let mut filter = self.filter.clone();
+        clear_tag_selection(&mut filter);
+        self.scan
+            .iter()
+            .flat_map(|scan| &scan.tasks)
+            .filter(move |task| filter.matches(task))
+    }
+
     /// Apply a month filter (or `None` for all months) and clear any active date range.
     pub fn set_month(&mut self, month: Option<Month>) {
         self.saved_month = month;
@@ -182,6 +233,15 @@ impl Shell {
             && self.has_tasks()
             && !self.current_month_has_tasks
     }
+}
+
+fn clear_tag_selection(filter: &mut TaskFilter) {
+    filter.tags.clear();
+    filter.untagged = false;
+}
+
+pub(crate) fn tag_eq(left: &str, right: &str) -> bool {
+    left.eq_ignore_ascii_case(right)
 }
 
 #[cfg(test)]
@@ -443,5 +503,42 @@ mod tests {
             final_bytes: 0,
             warnings: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::Shell;
+    use awm_core::TagMatchMode;
+
+    #[test]
+    fn tag_actions_keep_untagged_and_selected_tags_mutually_exclusive() {
+        let mut shell = Shell::new("2026-11".parse().unwrap());
+        shell.update_filter(|filter| filter.tag_mode = TagMatchMode::Any);
+        shell.set_untagged(true);
+        shell.add_tag("Review");
+        shell.add_tag("REVIEW");
+        assert_eq!(shell.filter().tags, ["Review"]);
+        assert!(!shell.filter().untagged);
+        shell.toggle_tag("review");
+        assert!(shell.filter().tags.is_empty());
+
+        shell.toggle_tag("Bug");
+        shell.toggle_tag("Review");
+        assert_eq!(shell.filter().tags, ["Bug", "Review"]);
+        shell.set_untagged(true);
+        assert!(shell.filter().tags.is_empty());
+        assert!(shell.filter().untagged);
+        shell.set_untagged(false);
+        assert!(!shell.filter().untagged);
+
+        shell.set_untagged(true);
+        shell.drill_down_to_tag("Bug");
+        assert_eq!(shell.filter().tags, ["Bug"]);
+        assert!(!shell.filter().untagged);
+        shell.clear_tag_filter();
+        assert!(shell.filter().tags.is_empty());
+        assert!(!shell.filter().untagged);
+        assert_eq!(shell.filter().tag_mode, TagMatchMode::Any);
     }
 }
