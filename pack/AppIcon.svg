@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1E2733"/>
+      <stop offset="100%" stop-color="#141B24"/>
+    </linearGradient>
+    <linearGradient id="rust" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0%" stop-color="#DE7B3E"/>
+      <stop offset="100%" stop-color="#BE5B26"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#55CEF2"/>
+      <stop offset="100%" stop-color="#34ADD9"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Squircle app icon base -->
+  <rect x="64" y="64" width="896" height="896" rx="204" ry="204" fill="url(#bg)"/>
+  <rect x="66" y="66" width="892" height="892" rx="202" ry="202" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="4"/>
+
+  <g transform="translate(512 512) scale(1.10) translate(-512 -512)">
+    <!-- Warm Rust-orange left & top folder frame -->
+    <path
+      d="M 276 286
+         H 418
+         C 432 286 443 292 452 301
+         L 469 318
+         C 476 325 484 328 494 328
+         H 726
+         C 748 328 764 341 768 361
+         L 768 364
+         C 755 357 742 354 726 354
+         H 488
+         C 472 354 459 348 448 337
+         L 431 320
+         C 425 314 418 312 409 312
+         H 288
+         C 278 312 272 318 272 328
+         V 694
+         C 272 704 278 710 288 710
+         H 498
+         L 522 738
+         H 276
+         C 256 738 242 724 242 704
+         V 320
+         C 242 300 256 286 276 286
+         Z"
+      fill="url(#rust)"
+    />
+
+    <!-- Cool cyan-blue upper geometric terminal/chevron corner -->
+    <path
+      d="M 490 386
+         H 736
+         C 754 386 766 398 766 414
+         C 766 423 762 431 756 438
+         L 634 576
+         V 531
+         L 721 430
+         C 725 425 723 416 715 416
+         H 516
+         Z"
+      fill="url(#cyan)"
+    />
+
+    <!-- Cool cyan-blue lower-right folder frame -->
+    <path
+      d="M 766 468
+         V 704
+         C 766 724 752 738 732 738
+         H 566
+         L 542 710
+         H 722
+         C 732 710 738 704 738 694
+         V 498
+         Z"
+      fill="url(#cyan)"
+    />
+
+    <!-- Center crisp white 4-point AI agent spark -->
+    <path
+      d="M 508 446
+         Q 514 510 578 516
+         Q 514 522 508 586
+         Q 502 522 438 516
+         Q 502 510 508 446
+         Z"
+      fill="#FFFFFF"
+    />
+  </g>
+</svg>
