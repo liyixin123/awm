@@ -78,6 +78,7 @@ pub(crate) fn scan_record(path: &Path, date_hint: &str) -> Result<ScannedWorkflo
         .fold(0u64, |bytes, root| {
             bytes.saturating_add(reclaimable_bytes(&root, &mut warnings))
         });
+    let tags = crate::tags::json_tags(record.get("tags"), &mut warnings);
     let task = TaskSummary {
         id: id.to_owned(),
         title: field(&record, "title").unwrap_or(id).to_owned(),
@@ -90,6 +91,7 @@ pub(crate) fn scan_record(path: &Path, date_hint: &str) -> Result<ScannedWorkflo
         workflow_record_id: Some(id.to_owned()),
         workflow_reference: None,
         summary: field(&record, "goal").map(str::to_owned),
+        tags,
         trace_dir: None,
         workflow_dir: Some(path.to_owned()),
         final_count: output.file_count,
@@ -119,7 +121,8 @@ pub(crate) fn read_record(path: &Path) -> Result<Value, String> {
 }
 
 pub(crate) fn parse_record(contents: &str) -> Result<Value, String> {
-    serde_json::from_str(contents).map_err(|error| format!("Invalid task.json: {error}"))
+    serde_json::from_str(contents.strip_prefix('\u{feff}').unwrap_or(contents))
+        .map_err(|error| format!("Invalid task.json: {error}"))
 }
 
 fn field<'a>(record: &'a Value, key: &str) -> Option<&'a str> {

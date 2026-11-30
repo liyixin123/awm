@@ -91,7 +91,7 @@ fn print_json<T: Serialize>(envelope: &Envelope<'_, T>) -> ExitCode {
 
 fn workspace_error(error: &WorkspaceError, json: bool) -> ExitCode {
     if json {
-        print_json(&Envelope::<()> {
+        let _ = print_json(&Envelope::<()> {
             schema_version: 1,
             workspace: &Workspace::default(),
             data: None,
@@ -130,6 +130,7 @@ fn list_tasks(workspace: &Workspace, json: bool, args: ListArgs) -> ExitCode {
         statuses: args.statuses,
         query: args.query,
         has_tmp: args.has_tmp,
+        ..TaskFilter::default()
     };
     scan.tasks.retain(|task| filter.matches(task));
     let mut warnings = workspace.warnings.clone();

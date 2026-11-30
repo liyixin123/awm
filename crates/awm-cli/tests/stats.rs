@@ -61,6 +61,8 @@ fn stats_returns_workspace_totals_in_the_json_envelope() {
         envelope["data"],
         json!({
             "total_tasks": 2,
+            "untagged_tasks": 2,
+            "by_tag": [],
             "by_source": {"trace": 2, "workflow": 0, "linked": 0},
             "by_status": {
                 "pending": 1, "in_progress": 0, "blocked": 0,
@@ -90,6 +92,8 @@ fn stats_scopes_tasks_to_a_month_and_keeps_global_scratch_totals() {
         json!({
             "month": "2026-10",
             "total_tasks": 1,
+            "untagged_tasks": 1,
+            "by_tag": [],
             "by_source": {"trace": 1, "workflow": 0, "linked": 0},
             "by_status": {
                 "pending": 0, "in_progress": 0, "blocked": 0,

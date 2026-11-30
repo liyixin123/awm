@@ -432,6 +432,7 @@ mod tests {
             workflow_record_id: None,
             workflow_reference: None,
             summary: None,
+            tags: Vec::new(),
             trace_dir: None,
             workflow_dir: None,
             final_count: 0,

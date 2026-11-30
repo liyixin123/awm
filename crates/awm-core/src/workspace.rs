@@ -15,6 +15,9 @@ pub struct Workspace {
     pub trace_root: Option<PathBuf>,
     #[serde(skip)]
     pub warnings: Vec<String>,
+    /// Loaded at Workspace discovery; None allows on-demand loading for manually built Workspaces.
+    #[serde(skip)]
+    pub tag_dictionary: Option<crate::TagDictionary>,
 }
 
 #[derive(Debug, Serialize)]
@@ -166,10 +169,15 @@ impl Workspace {
             });
         }
 
-        Ok(Self {
+        let mut workspace = Self {
             trace_root,
             warnings,
-        })
+            tag_dictionary: None,
+        };
+        let loaded = crate::load_tag_dictionary(&workspace);
+        workspace.tag_dictionary = Some(loaded.dictionary);
+        workspace.warnings.extend(loaded.warnings);
+        Ok(workspace)
     }
 }
 

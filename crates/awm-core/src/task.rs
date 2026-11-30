@@ -109,6 +109,7 @@ pub struct TaskSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workflow_reference: Option<String>,
     pub summary: Option<String>,
+    pub tags: Vec<String>,
     pub trace_dir: Option<PathBuf>,
     pub workflow_dir: Option<PathBuf>,
     pub final_count: usize,

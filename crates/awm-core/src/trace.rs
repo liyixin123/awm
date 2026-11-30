@@ -1,4 +1,5 @@
 use crate::files::{directory_usage, visible_directories};
+use crate::frontmatter::{self, Frontmatter};
 use crate::scratch::{reclaimable_bytes, trace_scratch_root};
 use crate::timestamp::Timestamp;
 use crate::workflow::find_record_id;
@@ -57,6 +58,7 @@ fn scan_trace(path: &Path, date: &str, name: &str) -> ScannedTrace {
         workflow_record_id: None,
         workflow_reference: None,
         summary: None,
+        tags: Vec::new(),
         trace_dir: Some(path.to_owned()),
         workflow_dir: None,
         final_count: 0,
@@ -99,17 +101,31 @@ fn parse_readme(contents: &str, task: &mut TaskSummary, original_status: &mut St
     let mut in_summary = false;
     let mut summary_lines = Vec::new();
 
-    let body = match extract_frontmatter(contents) {
-        Frontmatter::Parsed {
-            entries,
-            body,
-            warnings,
-        } => {
-            task.warnings.extend(warnings);
-            for (key, value) in entries {
+    let body = match frontmatter::parse(contents) {
+        Frontmatter::Present(header) => {
+            task.warnings.extend(header.warnings);
+            let mut saw_tags = false;
+            let has_updated_at = header.fields.iter().any(|field| {
+                field.key == "updated_at"
+                    && Timestamp::parse(&unquote_yaml_scalar(field.raw)).is_some()
+            });
+            for field in header.fields {
+                if field.key == "tags" {
+                    if saw_tags {
+                        task.warnings
+                            .push("Duplicate tags in README.md frontmatter".into());
+                    } else {
+                        task.tags = field.tags(&mut task.warnings);
+                        saw_tags = true;
+                    }
+                    continue;
+                }
+                if has_updated_at && is_updated_alias(&field.key) {
+                    continue;
+                }
                 apply_metadata_entry(
-                    &key,
-                    &value,
+                    &field.key,
+                    &unquote_yaml_scalar(field.raw),
                     task,
                     original_status,
                     &mut title_found,
@@ -118,7 +134,7 @@ fn parse_readme(contents: &str, task: &mut TaskSummary, original_status: &mut St
                 );
             }
             in_header = false;
-            body
+            header.body
         }
         Frontmatter::Unclosed => {
             task.warnings
@@ -126,7 +142,7 @@ fn parse_readme(contents: &str, task: &mut TaskSummary, original_status: &mut St
             in_header = false;
             ""
         }
-        Frontmatter::None => contents,
+        Frontmatter::Absent => contents,
     };
 
     for line in markdown_lines(body) {
@@ -160,6 +176,11 @@ fn parse_readme(contents: &str, task: &mut TaskSummary, original_status: &mut St
         let Some((key, value)) = metadata(line) else {
             continue;
         };
+        if matches!(key.as_str(), "tags" | "标签" | "標籤") {
+            let tags = frontmatter::legacy_tags(value, &mut task.warnings);
+            task.tags = crate::tags::tag_union(std::mem::take(&mut task.tags), tags);
+            continue;
+        }
         apply_metadata_entry(
             &key,
             value,
@@ -252,62 +273,8 @@ fn apply_metadata_entry(
     }
 }
 
-enum Frontmatter<'a> {
-    None,
-    Unclosed,
-    Parsed {
-        entries: Vec<(String, String)>,
-        body: &'a str,
-        warnings: Vec<String>,
-    },
-}
-
-fn extract_frontmatter(contents: &str) -> Frontmatter<'_> {
-    let text = contents.trim_start_matches('\u{feff}');
-    let Some(first_end) = text.find('\n') else {
-        return if text.trim() == "---" {
-            Frontmatter::Unclosed
-        } else {
-            Frontmatter::None
-        };
-    };
-    if text[..first_end].trim() != "---" {
-        return Frontmatter::None;
-    }
-
-    let mut entries = Vec::new();
-    let mut warnings = Vec::new();
-    let mut offset = first_end + 1;
-    let rest = &text[offset..];
-    for raw_line in rest.split_inclusive('\n') {
-        let line = raw_line.trim();
-        offset += raw_line.len();
-        if matches!(line, "---" | "...") {
-            return Frontmatter::Parsed {
-                entries,
-                body: &text[offset..],
-                warnings,
-            };
-        }
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, raw_value)) = line.split_once(':') else {
-            warnings.push(format!(
-                "Invalid YAML frontmatter line in README.md: {line:?}"
-            ));
-            continue;
-        };
-        let key = key.trim().to_lowercase();
-        if key.is_empty() {
-            warnings.push(format!(
-                "Invalid YAML frontmatter line in README.md: {line:?}"
-            ));
-            continue;
-        }
-        entries.push((key, unquote_yaml_scalar(raw_value)));
-    }
-    Frontmatter::Unclosed
+fn is_updated_alias(key: &str) -> bool {
+    matches!(key, "更新时间" | "更新時間" | "updated" | "updated at")
 }
 
 fn unquote_yaml_scalar(raw: &str) -> String {

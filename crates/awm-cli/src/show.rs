@@ -100,7 +100,7 @@ fn show_error(
         path: None,
     };
     if json {
-        print_json(&Envelope::<()> {
+        let _ = print_json(&Envelope::<()> {
             schema_version: 1,
             workspace,
             data: None,

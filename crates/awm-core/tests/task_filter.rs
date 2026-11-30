@@ -14,6 +14,7 @@ fn sample_task() -> TaskSummary {
         workflow_record_id: Some("TASK-20260228-120000-a12345fedcba".into()),
         workflow_reference: None,
         summary: Some("Measurements are ready".into()),
+        tags: Vec::new(),
         trace_dir: None,
         workflow_dir: None,
         final_count: 1,

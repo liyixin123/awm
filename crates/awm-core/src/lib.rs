@@ -16,11 +16,14 @@ mod date_range;
 mod detail;
 mod files;
 mod filter;
+mod frontmatter;
 mod inventory;
 mod linking;
 mod month;
 mod scan;
 mod scratch;
+mod tag_edit;
+mod tags;
 mod task;
 mod timestamp;
 mod trace;
@@ -34,14 +37,18 @@ pub use detail::{
     bounded_workflow_context, resolve_task, task_context, task_overview_file, TaskContext,
     TaskResolveError,
 };
-pub use filter::TaskFilter;
+pub use filter::{TagMatchMode, TaskFilter};
 pub use inventory::{task_inventory, ArtifactFile, FileOrigin, TaskInventory};
 pub use month::{InvalidMonth, Month};
 pub use scan::scan_workspace;
+pub use tag_edit::{update_task_tags, TagEditError, TagEditOp, TagEditResult};
+pub use tags::{
+    load_tag_dictionary, TagColor, TagDefinition, TagDictionary, TagDictionaryLoad, TagGroup,
+};
 pub use task::{ScanResult, TaskSource, TaskStatus, TaskSummary};
 
 mod stats;
 pub use stats::{
-    workspace_stats, GlobalScratch, StatsResult, TaskBytes, TaskSourceCounts, TaskStatusCounts,
-    WorkspaceStats,
+    workspace_stats, GlobalScratch, StatsResult, TagGroupStats, TagStat, TaskBytes,
+    TaskSourceCounts, TaskStatusCounts, WorkspaceStats,
 };

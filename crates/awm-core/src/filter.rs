@@ -1,5 +1,12 @@
 use crate::{DateRange, Month, TaskSource, TaskStatus, TaskSummary};
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TagMatchMode {
+    #[default]
+    All,
+    Any,
+}
+
 /// A set of filters for the unified Task list. Every enabled filter must match.
 #[derive(Clone, Debug, Default)]
 pub struct TaskFilter {
@@ -11,6 +18,9 @@ pub struct TaskFilter {
     pub query: Option<String>,
     /// Require non-zero temporary bytes across the Task's Trace and Workflow Record.
     pub has_tmp: bool,
+    pub tags: Vec<String>,
+    pub tag_mode: TagMatchMode,
+    pub untagged: bool,
 }
 
 impl TaskFilter {
@@ -26,6 +36,7 @@ impl TaskFilter {
                     .iter()
                     .any(|status| status.as_str() == task.status.as_str()))
             && (!self.has_tmp || task.tmp_bytes > 0)
+            && self.matches_tags(task)
             && self.query.as_deref().is_none_or(|query| {
                 let query = query.to_lowercase();
                 [
@@ -36,7 +47,26 @@ impl TaskFilter {
                 ]
                 .into_iter()
                 .flatten()
+                .chain(task.tags.iter().map(String::as_str))
                 .any(|field| field.to_lowercase().contains(&query))
             })
+    }
+
+    fn matches_tags(&self, task: &TaskSummary) -> bool {
+        if self.untagged {
+            return self.tags.is_empty() && task.tags.is_empty();
+        }
+        if self.tags.is_empty() {
+            return true;
+        }
+        let matches = |wanted: &String| {
+            task.tags
+                .iter()
+                .any(|tag| tag.eq_ignore_ascii_case(wanted.trim()))
+        };
+        match self.tag_mode {
+            TagMatchMode::All => self.tags.iter().all(matches),
+            TagMatchMode::Any => self.tags.iter().any(matches),
+        }
     }
 }

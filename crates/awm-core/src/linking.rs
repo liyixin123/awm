@@ -209,6 +209,7 @@ pub(crate) fn merge(trace: ScannedTrace, mut workflow: ScannedWorkflow) -> TaskS
     task.raw_bytes = task.raw_bytes.saturating_add(workflow.task.raw_bytes);
     task.tmp_bytes = task.tmp_bytes.saturating_add(workflow.task.tmp_bytes);
     task.final_bytes = task.final_bytes.saturating_add(workflow.task.final_bytes);
+    task.tags = crate::tags::tag_union(task.tags, workflow.task.tags);
     task.warnings.append(&mut workflow.task.warnings);
     task
 }

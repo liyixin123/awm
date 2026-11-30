@@ -14,6 +14,7 @@ fn task(source: TaskSource, status: TaskStatus, bytes: (u64, u64, u64)) -> TaskS
         workflow_record_id: None,
         workflow_reference: None,
         summary: None,
+        tags: Vec::new(),
         trace_dir: None,
         workflow_dir: None,
         final_count: 1,
@@ -44,6 +45,8 @@ fn aggregates_task_sources_statuses_and_artifact_bytes() {
         serde_json::to_value(result.stats).unwrap(),
         json!({
             "total_tasks": 7,
+            "untagged_tasks": 7,
+            "by_tag": [],
             "by_source": {"trace": 4, "workflow": 2, "linked": 1},
             "by_status": {
                 "pending": 1, "in_progress": 1, "blocked": 1,

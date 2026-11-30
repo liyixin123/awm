@@ -10,7 +10,6 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Agent Workspace Manager: Rust core, Agent-friendly CLI, and GPUI desktop app"
 
 [workspace.dependencies]
 awm-core = { path = "crates/awm-core" }
