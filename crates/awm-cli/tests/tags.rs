@@ -148,8 +148,6 @@ fn list_matches_all_any_untagged_and_existing_filters() {
                 "pending",
                 "--query",
                 "自由标签",
-                "--source",
-                "trace",
                 "--has-tmp",
             ],
             vec![FEATURE_ID],

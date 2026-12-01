@@ -69,10 +69,6 @@ pub(crate) fn run(workspace: &Workspace, json: bool, args: StatsArgs) -> ExitCod
 
     let scope = args.scope();
     println!("Total Tasks{scope}: {}", stats.total_tasks);
-    println!("By source");
-    println!("  trace: {}", stats.by_source.trace);
-    println!("  workflow: {}", stats.by_source.workflow);
-    println!("  linked: {}", stats.by_source.linked);
     println!("By status");
     println!("  pending: {}", stats.by_status.pending);
     println!("  in_progress: {}", stats.by_status.in_progress);

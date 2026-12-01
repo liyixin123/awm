@@ -1,4 +1,4 @@
-use crate::{DateRange, Month, TaskSource, TaskStatus, TaskSummary};
+use crate::{DateRange, Month, TaskStatus, TaskSummary};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TagMatchMode {
@@ -12,11 +12,10 @@ pub enum TagMatchMode {
 pub struct TaskFilter {
     pub month: Option<Month>,
     pub date_range: Option<DateRange>,
-    pub source: Option<TaskSource>,
     /// Match any selected canonical status. An empty list accepts every status.
     pub statuses: Vec<TaskStatus>,
     pub query: Option<String>,
-    /// Require non-zero temporary bytes across the Task's Trace and Workflow Record.
+    /// Require non-zero temporary bytes in the Task directory.
     pub has_tmp: bool,
     pub tags: Vec<String>,
     pub tag_mode: TagMatchMode,
@@ -29,7 +28,6 @@ impl TaskFilter {
             && self
                 .date_range
                 .is_none_or(|range| range.matches(&task.date))
-            && self.source.is_none_or(|source| task.source == source)
             && (self.statuses.is_empty()
                 || self
                     .statuses
@@ -39,16 +37,11 @@ impl TaskFilter {
             && self.matches_tags(task)
             && self.query.as_deref().is_none_or(|query| {
                 let query = query.to_lowercase();
-                [
-                    Some(task.title.as_str()),
-                    task.summary.as_deref(),
-                    task.workflow_type.as_deref(),
-                    task.workflow_record_id.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .chain(task.tags.iter().map(String::as_str))
-                .any(|field| field.to_lowercase().contains(&query))
+                [Some(task.title.as_str()), task.summary.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .chain(task.tags.iter().map(String::as_str))
+                    .any(|field| field.to_lowercase().contains(&query))
             })
     }
 

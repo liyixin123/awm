@@ -1,9 +1,7 @@
 use crate::files::existing_directory;
 use crate::scratch::{reclaimable_bytes, GLOBAL_SCRATCH};
 use crate::tags::tag_key;
-use crate::{
-    load_tag_dictionary, TagColor, TagDictionary, TaskSource, TaskStatus, TaskSummary, Workspace,
-};
+use crate::{load_tag_dictionary, TagColor, TagDictionary, TaskStatus, TaskSummary, Workspace};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -12,17 +10,9 @@ pub struct WorkspaceStats {
     pub total_tasks: usize,
     pub untagged_tasks: usize,
     pub by_tag: Vec<TagStat>,
-    pub by_source: TaskSourceCounts,
     pub by_status: TaskStatusCounts,
     pub task_bytes: TaskBytes,
     pub global_scratch: GlobalScratch,
-}
-
-#[derive(Debug, Default, Serialize)]
-pub struct TaskSourceCounts {
-    pub trace: usize,
-    pub workflow: usize,
-    pub linked: usize,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -171,11 +161,6 @@ pub fn workspace_stats<'a>(
     let stats = &mut result.stats;
     for task in tasks {
         stats.total_tasks += 1;
-        match task.source {
-            TaskSource::Trace => stats.by_source.trace += 1,
-            TaskSource::Workflow => stats.by_source.workflow += 1,
-            TaskSource::Linked => stats.by_source.linked += 1,
-        }
         stats.by_status.add(&task.status);
         if task.tags.is_empty() {
             stats.untagged_tasks += 1;

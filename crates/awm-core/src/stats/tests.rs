@@ -1,7 +1,7 @@
-use crate::{workspace_stats, TaskSource, TaskStatus, TaskSummary, Workspace};
+use crate::{workspace_stats, TaskStatus, TaskSummary, Workspace};
 use serde_json::json;
 
-fn task(source: TaskSource, status: TaskStatus, bytes: (u64, u64, u64)) -> TaskSummary {
+fn task(status: TaskStatus, bytes: (u64, u64, u64)) -> TaskSummary {
     TaskSummary {
         id: String::new(),
         title: String::new(),
@@ -9,14 +9,9 @@ fn task(source: TaskSource, status: TaskStatus, bytes: (u64, u64, u64)) -> TaskS
         created_at: None,
         updated_at: None,
         status,
-        source,
-        workflow_type: None,
-        workflow_record_id: None,
-        workflow_reference: None,
         summary: None,
         tags: Vec::new(),
-        trace_dir: None,
-        workflow_dir: None,
+        trace_dir: Default::default(),
         final_count: 1,
         raw_bytes: bytes.1,
         tmp_bytes: bytes.2,
@@ -26,18 +21,17 @@ fn task(source: TaskSource, status: TaskStatus, bytes: (u64, u64, u64)) -> TaskS
 }
 
 #[test]
-fn aggregates_task_sources_statuses_and_artifact_bytes() {
-    use TaskSource::{Linked, Trace, Workflow};
+fn aggregates_task_statuses_and_artifact_bytes() {
     use TaskStatus::{Archived, Blocked, Completed, InProgress, Pending, Unknown};
 
     let tasks = [
-        task(Trace, Pending, (2, 3, 5)),
-        task(Trace, InProgress, (7, 11, 13)),
-        task(Trace, Blocked, (17, 19, 23)),
-        task(Workflow, Completed, (1, 2, 3)),
-        task(Workflow, Archived, (4, 5, 6)),
-        task(Linked, Unknown("stalled".into()), (8, 9, 10)),
-        task(Trace, Unknown("custom".into()), (0, 0, 0)),
+        task(Pending, (2, 3, 5)),
+        task(InProgress, (7, 11, 13)),
+        task(Blocked, (17, 19, 23)),
+        task(Completed, (1, 2, 3)),
+        task(Archived, (4, 5, 6)),
+        task(Unknown("stalled".into()), (8, 9, 10)),
+        task(Unknown("custom".into()), (0, 0, 0)),
     ];
     let result = workspace_stats(&Workspace::default(), &tasks);
 
@@ -47,7 +41,6 @@ fn aggregates_task_sources_statuses_and_artifact_bytes() {
             "total_tasks": 7,
             "untagged_tasks": 7,
             "by_tag": [],
-            "by_source": {"trace": 4, "workflow": 2, "linked": 1},
             "by_status": {
                 "pending": 1, "in_progress": 1, "blocked": 1,
                 "completed": 1, "archived": 1, "unknown": 2

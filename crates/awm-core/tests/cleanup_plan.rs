@@ -69,21 +69,14 @@ fn excludes_protected_names_and_paths_outside_the_whitelist() {
     let trace_root = fixture.path().join("tasks");
     let trace = trace_root.join("2026-10-04/complete");
     let repo = fixture.path().to_owned();
-    let id = "TASK-20261004-080000-123456abcdef";
-    let workflow = repo.join("tasks/2026").join(id);
     write(
         &trace,
         "README.md",
         "# Done\n- **Date**: 2026-10-04\n- **Status**: completed\n",
     );
-    write(
-        &workflow,
-        "task.json",
-        &format!(r#"{{"id":"{id}","status":"completed"}}"#),
-    );
     for (root, parent) in [
         (&trace, "tmp"),
-        (&workflow, "runs/latest/scratch"),
+        (&trace, "runs/latest/scratch"),
         (&repo, "cache/nested"),
         (&repo, "tmp"),
     ] {
@@ -104,17 +97,16 @@ fn excludes_protected_names_and_paths_outside_the_whitelist() {
     }
     for (root, archive) in [
         (&trace, "raw/archive/tmp/file.txt"),
-        (&trace, "runs/latest/scratch/other-side.txt"),
-        (&workflow, "tmp/other-side.txt"),
-        (&workflow, "runs/raw/scratch/file.txt"),
-        (&workflow, "runs/latest/logs/scratch/file.txt"),
+        (&trace, "runs/.hidden/scratch/file.txt"),
+        (&trace, "runs/raw/scratch/file.txt"),
+        (&trace, "runs/latest/logs/scratch/file.txt"),
         (&repo, "archives/tmp/file.txt"),
     ] {
         write(root, archive, "keep");
     }
     let expected = [
         write(&repo, "cache/nested/retry", "zip"),
-        write(&workflow, "runs/latest/scratch/nested/draft", "draft"),
+        write(&trace, "runs/latest/scratch/nested/draft", "draft"),
         write(&trace, "tmp/nested/progress", "partial"),
     ];
     let workspace = Workspace {
@@ -183,25 +175,22 @@ fn filters_by_task_month_and_file_size_while_retaining_undated_global_scratch() 
 }
 
 #[test]
-fn task_inventory_classification_uses_linked_status_and_excludes_protected_paths() {
+fn task_inventory_classification_uses_readme_status_and_excludes_protected_paths() {
     let fixture = tempfile::tempdir().unwrap();
     let trace_root = fixture.path().join("tasks");
     let trace = trace_root.join("2026-10-04/example");
-    let repo = fixture.path().to_owned();
-    let id = "TASK-20261004-080000-123456abcdef";
-    let workflow = repo.join("tasks/2026").join(id);
-    write(&trace, "README.md", &format!("# Linked\n- **Date**: 2026-10-04\n- **Status**: completed\n- **Workflow Record**: {id}\n"));
+    let id = "trace:2026-10-04/example";
     write(
-        &workflow,
-        "task.json",
-        &format!(r#"{{"id":"{id}","status":"blocked"}}"#),
+        &trace,
+        "README.md",
+        "# Example\n- **Date**: 2026-10-04\n- **Status**: blocked\n",
     );
     let draft = write(&trace, "tmp/draft.txt", "draft");
-    let stage = write(&workflow, "runs/latest/scratch/stage.txt", "stage");
-    let protected = write(&workflow, "runs/latest/scratch/raw/input.txt", "keep");
-    let protected_run = write(&workflow, "runs/RAW/scratch/work.txt", "keep");
+    let stage = write(&trace, "runs/latest/scratch/stage.txt", "stage");
+    let protected = write(&trace, "runs/latest/scratch/raw/input.txt", "keep");
+    let protected_run = write(&trace, "runs/RAW/scratch/work.txt", "keep");
     let protected_trace = write(&trace, "tmp/nested/README.MD", "keep");
-    let outside = write(&workflow, "runs/latest/notes.txt", "keep");
+    let outside = write(&trace, "runs/latest/notes.txt", "keep");
     let workspace = Workspace {
         trace_root: Some(trace_root),
         ..Workspace::default()
@@ -260,8 +249,6 @@ fn does_not_follow_symlinks_in_scratch_or_at_discovered_directory_boundaries() {
     let trace = trace_root.join("2026-10-04/completed");
     let outside = fixture.path().join("outside");
     let repo = fixture.path().to_owned();
-    let id = "TASK-20261004-080000-123456abcdef";
-    let workflow = repo.join("tasks/2026").join(id);
     for root in [&trace, &outside] {
         write(
             root,
@@ -269,11 +256,6 @@ fn does_not_follow_symlinks_in_scratch_or_at_discovered_directory_boundaries() {
             "# Done\n- **Date**: 2026-10-04\n- **Status**: completed\n",
         );
     }
-    write(
-        &workflow,
-        "task.json",
-        &format!(r#"{{"id":"{id}","status":"completed"}}"#),
-    );
     let external = write(&outside, "tmp/file", "keep");
     write(&outside, "runs/run/scratch/file", "keep");
     let allowed = write(&trace, "tmp/local", "keep");
@@ -281,7 +263,7 @@ fn does_not_follow_symlinks_in_scratch_or_at_discovered_directory_boundaries() {
     symlink(outside.join("tmp"), trace.join("tmp/linked-directory")).unwrap();
     symlink(&outside, trace_root.join("2026-10-04/linked-task")).unwrap();
     symlink(outside.join("tmp"), repo.join("cache")).unwrap();
-    let runs = workflow.join("runs");
+    let runs = trace.join("runs");
     fs::create_dir_all(runs.join("real-run")).unwrap();
     symlink(outside.join("runs/run"), runs.join("linked-run")).unwrap();
     symlink(outside.join("tmp"), runs.join("real-run/scratch")).unwrap();

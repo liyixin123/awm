@@ -51,11 +51,10 @@ fn reloading_workspace_keeps_filters_and_updates_the_selected_task() {
         readme,
         "# Review complete\n- **Date**: 2026-11-23\n- **Status**: completed\n",
     );
-    let workflow_id = "TASK-20261124-090000-a12345fedcba";
     write_file(
         root,
-        &format!("workspace/tasks/2026/{workflow_id}/task.json"),
-        &format!(r#"{{"id":"{workflow_id}","title":"Release notes","status":"pending"}}"#),
+        "workspace/tasks/2026-11-24/release/README.md",
+        "# Release notes\n- **Date**: 2026-11-24\n- **Status**: pending\n",
     );
     reload(&mut shell, &options);
 
@@ -63,7 +62,10 @@ fn reloading_workspace_keeps_filters_and_updates_the_selected_task() {
     assert_eq!(shell.selected().unwrap().title, "Review complete");
     shell.update_filter(|filter| filter.query = None);
     assert_eq!(shell.task_count(), 2);
-    assert_eq!(shell.visible_task(0).unwrap().id, workflow_id);
+    assert_eq!(
+        shell.visible_task(0).unwrap().id,
+        "trace:2026-11-24/release"
+    );
     assert_eq!(shell.selected().unwrap().id, "trace:2026-11-23/review");
 }
 
@@ -183,10 +185,9 @@ fn date_range_filtering_end_to_end_checks_boundaries_composition_reclaimable_byt
     // Only completed task `range-start` ("draft1", 6 bytes) is safe to reclaim.
     assert_eq!(shell.reclaimable_bytes(), 6);
 
-    // Compose with status, source, query, and has_tmp.
+    // Compose with status, query, and has_tmp.
     shell.update_filter(|filter| {
         filter.statuses = vec![awm_core::TaskStatus::Completed];
-        filter.source = Some(awm_core::TaskSource::Trace);
         filter.query = Some("start".into());
         filter.has_tmp = true;
     });
@@ -220,7 +221,6 @@ fn date_range_filtering_end_to_end_checks_boundaries_composition_reclaimable_byt
     // Switching back to By month restores saved_month (2026-11).
     shell.update_filter(|filter| {
         filter.statuses.clear();
-        filter.source = None;
         filter.query = None;
         filter.has_tmp = false;
     });
@@ -260,7 +260,7 @@ fn write_file(root: &Path, relative: &str, contents: &str) {
 #[test]
 fn tag_filter_counts_use_the_non_tag_baseline_and_stats_use_visible_tasks() {
     use crate::tag_ui::FilterTagCounts;
-    use awm_core::{workspace_stats, DateRange, TagMatchMode, TaskSource, TaskStatus};
+    use awm_core::{workspace_stats, DateRange, TagMatchMode, TaskStatus};
 
     let fixture = tempfile::tempdir().unwrap();
     let options = workspace_options(fixture.path());
@@ -357,7 +357,6 @@ fn tag_filter_counts_use_the_non_tag_baseline_and_stats_use_visible_tasks() {
         "2026-11-07".parse().unwrap(),
     ));
     shell.update_filter(|filter| {
-        filter.source = Some(TaskSource::Trace);
         filter.statuses = vec![TaskStatus::Completed];
         filter.query = Some("Work".into());
         filter.has_tmp = true;

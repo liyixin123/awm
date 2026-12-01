@@ -102,43 +102,65 @@ fn reports_ambiguous_and_missing_targets_in_both_formats() {
 }
 
 #[test]
-fn shows_linked_task_metadata_and_origin_annotated_files_with_optional_readme() {
+fn shows_readme_metadata_and_current_and_historical_artifacts() {
     let workspace = WorkspaceFixture::new();
-    let id = "TASK-20261004-120000-a12345fedcba";
-    let workflow = format!("tasks/2026/{id}");
-    let readme = format!(
-        "# Task Title\n- **Date**: 2026-10-04\n- **Status**: completed\n- **Workflow Record**: {id}\n\n## Notes\n\nLinked Task body.\n"
-    );
-    workspace.write("tasks/2026-10-04/demo/README.md", &readme);
-    workspace.write("tasks/2026-10-04/demo/final/report.md", "trace");
-    workspace.write(&format!("{workflow}/output/report.md"), "workflow");
-    workspace.write(
-        &format!("{workflow}/task.json"),
-        &format!(r#"{{"id":"{id}","status":"completed","workflow":"reporting"}}"#),
-    );
-
-    let output = workspace.show(format!("./{workflow}/"), &["--json", "--include-readme"]);
-    let envelope_with_readme = envelope(&output);
-    assert!(output.status.success());
-    let data = &envelope_with_readme["data"];
-    assert_eq!(data["task"]["id"], id);
-    assert_eq!(data["task"]["source"], "linked");
-    assert_eq!(data["task"]["workflow_type"], "reporting");
-    assert_eq!(data["readme"], readme);
-    let files = data["files"]["final_deliverables"].as_array().unwrap();
-    assert_eq!(files.len(), 2);
-    for (file, origin, path, bytes) in [
-        (&files[0], "trace", "final/report.md", 5),
-        (&files[1], "workflow", "output/report.md", 8),
+    let id = "trace:2026-10-04/demo";
+    let readme = "---\ndate: 2026-10-04\nstatus: completed\nworkflow_record: TASK-obsolete\n---\n# Task Title\n\nBody text.\n";
+    workspace.write("tasks/2026-10-04/demo/README.md", readme);
+    workspace.write("tasks/2026-10-04/demo/task.json", "{malformed");
+    workspace.write("tasks/2026-10-04/demo/context.md", "Historical context");
+    for (path, contents) in [
+        ("final/report.md", "final"),
+        ("output/report.md", "historic"),
+        ("input/data.txt", "data"),
+        ("runs/demo/scratch/work.txt", "work"),
     ] {
-        assert_eq!(file["name"], "report.md");
-        assert_eq!(
-            Path::new(file["relative_path"].as_str().unwrap()),
-            Path::new(path)
-        );
-        assert_eq!(file["origin"], origin);
-        assert_eq!(file["size_bytes"], bytes);
-        assert!(file["modified_at"].is_string());
+        workspace.write(&format!("tasks/2026-10-04/demo/{path}"), contents);
+    }
+
+    let output = workspace.show(id, &["--json", "--include-readme"]);
+    assert!(output.status.success());
+    let envelope_with_readme = envelope(&output);
+    assert_eq!(envelope_with_readme["warnings"], serde_json::json!([]));
+    let data = &envelope_with_readme["data"];
+    let task = &data["task"];
+    assert_eq!(task["id"], id);
+    assert_eq!(task["status"], "completed");
+    assert_eq!(task["warnings"], serde_json::json!([]));
+    assert_eq!(data["readme"], readme);
+    for field in [
+        "source",
+        "workflow_type",
+        "workflow_record_id",
+        "workflow_reference",
+        "workflow_dir",
+    ] {
+        assert!(task.get(field).is_none(), "{field}");
+    }
+    assert!(data.get("workflow_fields").is_none());
+
+    for (category, paths) in [
+        (
+            "final_deliverables",
+            &[("final/report.md", 5), ("output/report.md", 8)][..],
+        ),
+        ("raw_inputs", &[("input/data.txt", 4)][..]),
+        (
+            "temporary_artifacts",
+            &[("runs/demo/scratch/work.txt", 4)][..],
+        ),
+    ] {
+        let files = data["files"][category].as_array().unwrap();
+        assert_eq!(files.len(), paths.len());
+        for (file, (path, bytes)) in files.iter().zip(paths) {
+            assert_eq!(
+                Path::new(file["relative_path"].as_str().unwrap()),
+                Path::new(path)
+            );
+            assert!(file.get("origin").is_none());
+            assert_eq!(file["size_bytes"], *bytes);
+            assert!(file["modified_at"].is_string());
+        }
     }
     assert!(envelope(&workspace.show(id, &["--json"]))["data"]
         .get("readme")
@@ -150,83 +172,13 @@ fn shows_linked_task_metadata_and_origin_annotated_files_with_optional_readme() 
     for text in [
         "Task Title",
         id,
-        "reporting",
         "Final deliverables",
-        "[trace]",
-        "[workflow]",
-        "Linked Task body.",
+        "README.md",
+        "Body text.",
     ] {
         assert!(human.contains(text), "{human}");
     }
-    for path in ["final/report.md", "output/report.md"] {
-        let native = path.replace('/', std::path::MAIN_SEPARATOR_STR);
-        assert!(
-            human.contains(&native.escape_debug().to_string()),
-            "{human}"
-        );
+    for text in ["Source:", "Workflow", "task.json", "Historical context"] {
+        assert!(!human.contains(text), "{human}");
     }
-}
-
-#[test]
-fn shows_workflow_context_and_key_task_json_fields_when_requested() {
-    let workspace = WorkspaceFixture::new();
-    let id = "TASK-20261004-120000-a12345fedcba";
-    let workflow = format!("tasks/2026/{id}");
-    workspace.write(
-        &format!("{workflow}/task.json"),
-        &serde_json::json!({
-            "schema_version": 1,
-            "id": id,
-            "title": "Workflow Task",
-            "status": "blocked",
-            "goal": "Produce the report",
-            "scope": ["This month"],
-            "acceptance": ["Review the findings"],
-            "outputs": {"report": "output/report.md"},
-            "internal_extra": "not part of the overview"
-        })
-        .to_string(),
-    );
-
-    let output = workspace.show(id, &["--include-readme", "--json"]);
-    assert!(output.status.success());
-    let data = &envelope(&output)["data"];
-    assert!(data.get("readme").is_none());
-    assert_eq!(data["task"]["summary"], "Produce the report");
-    assert_eq!(
-        data["workflow_fields"]["scope"],
-        serde_json::json!(["This month"])
-    );
-    assert_eq!(
-        data["workflow_fields"]["acceptance"][0],
-        "Review the findings"
-    );
-    assert_eq!(
-        data["workflow_fields"]["outputs"]["report"],
-        "output/report.md"
-    );
-    assert!(data["workflow_fields"].get("internal_extra").is_none());
-
-    let markdown = "# Workflow Context\n\nReport context.\n";
-    workspace.write(&format!("{workflow}/context.md"), markdown);
-    let output = workspace.show(id, &["--include-readme", "--json"]);
-    assert!(output.status.success());
-    assert_eq!(envelope(&output)["data"]["readme"], markdown);
-
-    let output = workspace.show(id, &["--include-readme"]);
-    let human = String::from_utf8(output.stdout).unwrap();
-    assert!(output.status.success());
-    for text in [
-        "context.md",
-        "Report context.",
-        "task.json",
-        "Review the findings",
-    ] {
-        assert!(human.contains(text), "{human}");
-    }
-
-    let output = workspace.show(id, &["--json"]);
-    let data = &envelope(&output)["data"];
-    assert!(data.get("readme").is_none());
-    assert!(data.get("workflow_fields").is_none());
 }

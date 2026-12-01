@@ -3,7 +3,7 @@
 一个用于管理本地 `agent-workspace` 的 Rust 工具集，采用 **Core + CLI + 原生 GUI（GPUI）** 架构：
 
 - **人机双入口**：人通过原生桌面端（`awm-gui`）快速筛选、查看任务状态与预览结论报告；Agent 通过命令行（`awm list --json`）直接获取结构化数据，用于月度回顾、状态检查与临时文件清理排查。
-- **文件系统即唯一真相源**：直接读取 `agent-workspace` 按日期组织的任务目录，不引入独立主数据库，不破坏人工或 Agent 直接编辑文件的习惯。
+- **文件系统即唯一真相源**：直接扫描 `agent-workspace` 按日期组织的任务目录，以任务 `README.md` 的 YAML Frontmatter 为元数据来源。
 - **独立仓库维护**：与 `agent-workspace` 解耦，通过参数/环境变量/配置文件定位工作区。
 
 > 当前状态：**V1 的 Core、CLI 与原生 GUI 已实现**。完整行为与范围见 [V1 设计文档](./docs/v1-design.md)。
@@ -16,7 +16,7 @@ awm/
 ├── justfile                    # 跨平台开发命令
 ├── README.md                   # 项目说明与导航
 ├── docs/
-│   └── v1-design.md            # V1 详细设计说明书与待核对清单
+│   └── v1-design.md            # V1 详细设计说明书
 └── crates/
     ├── awm-core/               # 核心领域库：路径发现、扫描、解析、筛选、统计、清理校验
     ├── awm-cli/                # CLI 入口（给 Agent 与终端，全命令支持 --json）
@@ -78,21 +78,21 @@ GUI 读取仓库中的 `tasks/YYYY-MM-DD/<任务名>/`，默认显示当前月�
 
 ## 演进路线
 
-### V1：只读查看、状态预览、报告预览与清理计划（最小可用）
+### V1：任务浏览、标签管理与清理计划
 
-- **Core + CLI**：
-  - 扫描 `tasks/YYYY-MM-DD/<任务名>/`，同一目录含 `task.json` 时使用正式工作流的任务 ID、标题和状态。
-  - 提供 `list`、`show`、`stats`、`cleanup-plan` 子命令，全部支持 `--json` 输出。
-- **GUI（GPUI）**：
-  - 按月份 / 状态 / 来源 / 关键词筛选任务列表。
-  - 任务状态预览与关联信息展示。
-  - 直接预览 `README.md` 与 `final/` 下的 Markdown 报告（非 Markdown 文件展示元信息并支持系统默认应用打开）。
-  - 查看 `raw/`、`tmp/` 文件清单与体积占用，展示可清理 `tmp/` 候选汇总（V1 仅只读预览，不执行删除）。
+- **Core + CLI**
+  - 扫描 `tasks/YYYY-MM-DD/<任务名>/`，任务 ID 统一为 `trace:YYYY-MM-DD/<任务名>`。
+  - 提供 `list`、`show`、`stats`、`cleanup-plan` 和 `tag` 命令，支持 `--json`。标签编辑原子更新 `README.md` 的标签和更新时间。
+  - 从工作区的 `config/tags.json` 读取工作流标签定义，可用 `list --tag <workflow-id>` 筛选任务，通过 `stats` 查看各标签的任务数和状态分布。
+- **GUI（GPUI）**
+  - 按日期范围、状态、标签和关键词筛选任务。
+  - 预览 `README.md` 和 `final/`、`output/` 下的文本报告。其他格式可用系统默认应用打开。
+  - 查看 `raw/`、`input/` 中的原始附件，以及 `tmp/`、`runs/*/scratch/` 中的中间产物和清理候选。
 
 ### V2：安全写入与日常整理
 
 - 安全清理执行：支持勾选或通过 CLI 清理 `tmp/` 与 `runs/*/scratch/`，默认移入系统废纸篓（`trash`）而非直接 `rm`。
-- 快捷状态更新：在 GUI / CLI 中修改任务状态并回写到 `README.md` / `task.json`。
+- 快捷状态更新：在 GUI / CLI 中修改任务状态并回写到 `README.md`。
 - Agent 协作快捷操作：一键复制任务路径与“给 Agent 的任务上下文摘要”。
 
 ### V3：深度集成与扩展

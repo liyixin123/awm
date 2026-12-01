@@ -1,7 +1,6 @@
 use crate::files::{existing_directory, visit_files};
 use crate::scratch::{
-    is_reclaimable_task_path, reclaimable_name, trace_scratch_root, workflow_scratch_roots,
-    GLOBAL_SCRATCH,
+    is_reclaimable_task_path, reclaimable_name, task_scratch_roots, GLOBAL_SCRATCH,
 };
 use crate::{scan_workspace, Month, TaskStatus, TaskSummary, Workspace};
 use serde::Serialize;
@@ -100,11 +99,9 @@ impl CleanupPlan {
             {
                 continue;
             }
-            if let Some(path) = &task.trace_dir {
-                self.add_directory(&trace_scratch_root(path), Some(task), options.min_bytes);
-            }
-            if let Some(path) = &task.workflow_dir {
-                let roots = workflow_scratch_roots(path, &mut self.warnings, reclaimable_name);
+            if existing_directory(&task.trace_dir, &mut self.warnings) {
+                let roots =
+                    task_scratch_roots(&task.trace_dir, &mut self.warnings, reclaimable_name);
                 for root in roots {
                     self.add_directory(&root, Some(task), options.min_bytes);
                 }

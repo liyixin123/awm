@@ -1,38 +1,6 @@
 use serde::{Serialize, Serializer};
 use std::fmt;
 use std::path::PathBuf;
-use std::str::FromStr;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TaskSource {
-    Trace,
-    Workflow,
-    Linked,
-}
-
-impl TaskSource {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Trace => "trace",
-            Self::Workflow => "workflow",
-            Self::Linked => "linked",
-        }
-    }
-}
-
-impl FromStr for TaskSource {
-    type Err = &'static str;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "trace" => Ok(Self::Trace),
-            "workflow" => Ok(Self::Workflow),
-            "linked" => Ok(Self::Linked),
-            _ => Err("expected trace, workflow, or linked"),
-        }
-    }
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TaskStatus {
@@ -103,15 +71,9 @@ pub struct TaskSummary {
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
     pub status: TaskStatus,
-    pub source: TaskSource,
-    pub workflow_type: Option<String>,
-    pub workflow_record_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workflow_reference: Option<String>,
     pub summary: Option<String>,
     pub tags: Vec<String>,
-    pub trace_dir: Option<PathBuf>,
-    pub workflow_dir: Option<PathBuf>,
+    pub trace_dir: PathBuf,
     pub final_count: usize,
     pub raw_bytes: u64,
     pub tmp_bytes: u64,

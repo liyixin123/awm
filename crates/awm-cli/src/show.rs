@@ -5,14 +5,13 @@ use awm_core::{
 };
 use clap::Args;
 use serde::Serialize;
-use serde_json::{Map, Value};
 use std::process::ExitCode;
 
 #[derive(Args)]
 pub(super) struct ShowArgs {
     /// Task ID, local directory, or unique ID fragment
     target: String,
-    /// Include the Task's Markdown body and any Workflow context
+    /// Include the Task's README
     #[arg(long)]
     include_readme: bool,
 }
@@ -25,8 +24,6 @@ struct ShowData<'a> {
     tag_groups: Vec<TaskTagGroup<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     readme: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    workflow_fields: Option<Map<String, Value>>,
 }
 
 #[derive(Serialize)]
@@ -83,7 +80,6 @@ pub(super) fn show_task(workspace: &Workspace, json: bool, args: ShowArgs) -> Ex
             })
             .collect(),
         readme: context.readme,
-        workflow_fields: context.workflow_fields,
     };
 
     if json {
@@ -109,7 +105,6 @@ fn print_details(data: &ShowData<'_>) {
     println!("  ID: {}", task.id.escape_debug());
     println!("  Date: {}", task.date);
     println!("  Status: {}", task.status);
-    println!("  Source: {}", task.source.as_str());
     if task.tags.is_empty() {
         println!("  Tags: (none)");
     } else {
@@ -125,23 +120,16 @@ fn print_details(data: &ShowData<'_>) {
     for (label, value) in [
         ("Created", task.created_at.as_deref()),
         ("Updated", task.updated_at.as_deref()),
-        ("Workflow type", task.workflow_type.as_deref()),
-        ("Workflow Record ID", task.workflow_record_id.as_deref()),
-        ("Workflow reference", task.workflow_reference.as_deref()),
         ("Summary", task.summary.as_deref()),
     ] {
         if let Some(value) = value {
             println!("  {label}: {}", value.escape_debug());
         }
     }
-    for (label, path) in [
-        ("Trace directory", &task.trace_dir),
-        ("Workflow Record directory", &task.workflow_dir),
-    ] {
-        if let Some(path) = path {
-            println!("  {label}: {}", path.to_string_lossy().escape_debug());
-        }
-    }
+    println!(
+        "  Trace directory: {}",
+        task.trace_dir.to_string_lossy().escape_debug()
+    );
 
     print_files(
         "Final deliverables",
@@ -156,12 +144,7 @@ fn print_details(data: &ShowData<'_>) {
     );
 
     if let Some(readme) = &data.readme {
-        let name = if task.trace_dir.is_some() {
-            "README.md"
-        } else {
-            "context.md"
-        };
-        println!("\n{name}");
+        println!("\nREADME.md");
         for line in readme.lines() {
             if !line
                 .chars()
@@ -180,20 +163,13 @@ fn print_details(data: &ShowData<'_>) {
             println!();
         }
     }
-    if let Some(fields) = &data.workflow_fields {
-        println!("\ntask.json");
-        for (key, value) in fields {
-            println!("  {key}: {value}");
-        }
-    }
 }
 
 fn print_files(label: &str, files: &[ArtifactFile], bytes: u64) {
     println!("\n{label} ({} files, {bytes} bytes)", files.len());
     for file in files {
         println!(
-            "  [{}] {}  ({} bytes, modified {})",
-            file.origin.as_str(),
+            "  {}  ({} bytes, modified {})",
             file.relative_path.to_string_lossy().escape_debug(),
             file.size_bytes,
             file.modified_at.as_deref().unwrap_or("unknown"),

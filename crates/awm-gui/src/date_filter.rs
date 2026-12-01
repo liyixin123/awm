@@ -411,7 +411,7 @@ fn render_month_list(
 mod tests {
     use std::collections::HashMap;
 
-    use awm_core::{ScanResult, TaskSource, TaskStatus, TaskSummary};
+    use awm_core::{ScanResult, TaskStatus, TaskSummary};
 
     use super::*;
 
@@ -427,14 +427,9 @@ mod tests {
             created_at: None,
             updated_at: None,
             status: TaskStatus::Completed,
-            source: TaskSource::Trace,
-            workflow_type: None,
-            workflow_record_id: None,
-            workflow_reference: None,
             summary: None,
             tags: Vec::new(),
-            trace_dir: None,
-            workflow_dir: None,
+            trace_dir: Default::default(),
             final_count: 0,
             raw_bytes: 0,
             tmp_bytes,

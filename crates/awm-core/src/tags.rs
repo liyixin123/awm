@@ -188,26 +188,3 @@ pub(crate) fn collect_tags<'a>(
         [],
     )
 }
-
-pub(crate) fn json_tags(
-    value: Option<&serde_json::Value>,
-    warnings: &mut Vec<String>,
-) -> Vec<String> {
-    use serde_json::Value;
-    let items = match value {
-        None | Some(Value::Null) => return Vec::new(),
-        Some(Value::Array(items)) => items,
-        Some(_) => {
-            warnings.push("Invalid tags in task.json: expected an array of strings".into());
-            return Vec::new();
-        }
-    };
-    if items.iter().any(|item| !item.is_string()) {
-        warnings.push("Invalid tags in task.json: expected string entries".into());
-    }
-    collect_tags(
-        items.iter().filter_map(Value::as_str),
-        warnings,
-        "task.json",
-    )
-}

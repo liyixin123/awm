@@ -1,19 +1,15 @@
+use crate::detail::README;
 use crate::files::{directory_usage, visible_directories};
 use crate::frontmatter::{self, Frontmatter};
-use crate::scratch::{reclaimable_bytes, trace_scratch_root};
-use crate::timestamp::Timestamp;
-use crate::workflow::find_record_id;
-use crate::{TaskSource, TaskStatus, TaskSummary};
+use crate::inventory::{FINAL_DIRS, RAW_DIRS};
+use crate::scratch::{reclaimable_bytes, reclaimable_name, task_scratch_roots};
+use crate::timestamp::normalize_timestamp;
+use crate::{TaskStatus, TaskSummary};
 use chrono::{DateTime, NaiveDate, Utc};
 use std::fs;
 use std::path::Path;
 
-pub(crate) struct ScannedTrace {
-    pub task: TaskSummary,
-    pub original_status: String,
-}
-
-pub(crate) fn scan_traces(trace_root: &Path, warnings: &mut Vec<String>) -> Vec<ScannedTrace> {
+pub(crate) fn scan_traces(trace_root: &Path, warnings: &mut Vec<String>) -> Vec<TaskSummary> {
     let mut tasks = Vec::new();
     for date_dir in visible_directories(trace_root, warnings) {
         let Some(date) = date_dir.file_name().and_then(|name| name.to_str()) else {
@@ -42,7 +38,7 @@ fn valid_date(date: &str) -> bool {
         && date.len() == 10
 }
 
-fn scan_trace(path: &Path, date: &str, name: &str) -> ScannedTrace {
+fn scan_trace(path: &Path, date: &str, name: &str) -> TaskSummary {
     let mut task = TaskSummary {
         id: format!("trace:{date}/{name}"),
         title: name.to_owned(),
@@ -53,14 +49,9 @@ fn scan_trace(path: &Path, date: &str, name: &str) -> ScannedTrace {
             .ok()
             .map(|time| DateTime::<Utc>::from(time).to_rfc3339()),
         status: TaskStatus::Unknown(String::new()),
-        source: TaskSource::Trace,
-        workflow_type: None,
-        workflow_record_id: None,
-        workflow_reference: None,
         summary: None,
         tags: Vec::new(),
-        trace_dir: Some(path.to_owned()),
-        workflow_dir: None,
+        trace_dir: path.to_owned(),
         final_count: 0,
         raw_bytes: 0,
         tmp_bytes: 0,
@@ -68,11 +59,10 @@ fn scan_trace(path: &Path, date: &str, name: &str) -> ScannedTrace {
         warnings: Vec::new(),
     };
 
-    let mut original_status = String::new();
-    let readme = path.join("README.md");
+    let readme = path.join(README);
     match fs::symlink_metadata(&readme) {
         Ok(metadata) if metadata.is_file() => match fs::read_to_string(&readme) {
-            Ok(contents) => parse_readme(&contents, &mut task, &mut original_status),
+            Ok(contents) => parse_readme(&contents, &mut task),
             Err(error) => task
                 .warnings
                 .push(format!("Cannot read README.md: {error}")),
@@ -82,18 +72,23 @@ fn scan_trace(path: &Path, date: &str, name: &str) -> ScannedTrace {
             .warnings
             .push(format!("Cannot read README.md: {error}")),
     }
-    task.raw_bytes = directory_usage(&path.join("raw"), &mut task.warnings).bytes;
-    task.tmp_bytes = reclaimable_bytes(&trace_scratch_root(path), &mut task.warnings);
-    let final_usage = directory_usage(&path.join("final"), &mut task.warnings);
-    task.final_count = final_usage.file_count;
-    task.final_bytes = final_usage.bytes;
-    ScannedTrace {
-        task,
-        original_status,
+    for directory in RAW_DIRS {
+        let usage = directory_usage(&path.join(directory), &mut task.warnings);
+        task.raw_bytes = task.raw_bytes.saturating_add(usage.bytes);
     }
+    for directory in FINAL_DIRS {
+        let usage = directory_usage(&path.join(directory), &mut task.warnings);
+        task.final_count += usage.file_count;
+        task.final_bytes = task.final_bytes.saturating_add(usage.bytes);
+    }
+    for root in task_scratch_roots(path, &mut task.warnings, reclaimable_name) {
+        let bytes = reclaimable_bytes(&root, &mut task.warnings);
+        task.tmp_bytes = task.tmp_bytes.saturating_add(bytes);
+    }
+    task
 }
 
-fn parse_readme(contents: &str, task: &mut TaskSummary, original_status: &mut String) {
+fn parse_readme(contents: &str, task: &mut TaskSummary) {
     let mut title_found = false;
     let mut date_found = false;
     let mut status_found = false;
@@ -107,7 +102,7 @@ fn parse_readme(contents: &str, task: &mut TaskSummary, original_status: &mut St
             let mut saw_tags = false;
             let has_updated_at = header.fields.iter().any(|field| {
                 field.key == "updated_at"
-                    && Timestamp::parse(&unquote_yaml_scalar(field.raw)).is_some()
+                    && normalize_timestamp(&unquote_yaml_scalar(field.raw)).is_some()
             });
             for field in header.fields {
                 if field.key == "tags" {
@@ -127,7 +122,6 @@ fn parse_readme(contents: &str, task: &mut TaskSummary, original_status: &mut St
                     &field.key,
                     &unquote_yaml_scalar(field.raw),
                     task,
-                    original_status,
                     &mut title_found,
                     &mut date_found,
                     &mut status_found,
@@ -185,7 +179,6 @@ fn parse_readme(contents: &str, task: &mut TaskSummary, original_status: &mut St
             &key,
             value,
             task,
-            original_status,
             &mut title_found,
             &mut date_found,
             &mut status_found,
@@ -210,7 +203,6 @@ fn apply_metadata_entry(
     key: &str,
     value: &str,
     task: &mut TaskSummary,
-    original_status: &mut String,
     title_found: &mut bool,
     date_found: &mut bool,
     status_found: &mut bool,
@@ -242,7 +234,6 @@ fn apply_metadata_entry(
         }
         "状态" | "狀態" | "status" | "task status" | "task_status" => {
             *status_found = true;
-            *original_status = value.to_owned();
             task.status = TaskStatus::parse(value);
             if value.is_empty() {
                 task.warnings.push("Missing status in README.md".into());
@@ -251,22 +242,6 @@ fn apply_metadata_entry(
                     task.warnings
                         .push(format!("Unknown status in README.md: {original:?}"));
                 }
-            }
-        }
-        "关联工作流记录"
-        | "關聯工作流記錄"
-        | "linked workflow record"
-        | "workflow record"
-        | "workflow_record"
-        | "workflow_record_id"
-        | "linked_task" => {
-            let reference = link_target(value).unwrap_or(value);
-            if !matches!(
-                reference.to_lowercase().as_str(),
-                "" | "null" | "~" | "无" | "無" | "none" | "-"
-            ) {
-                task.workflow_record_id = find_record_id(reference).map(str::to_owned);
-                task.workflow_reference = Some(reference.to_owned());
             }
         }
         _ => {}
@@ -398,20 +373,13 @@ fn metadata(line: &str) -> Option<(String, &str)> {
 }
 
 fn timestamp(value: &str, warnings: &mut Vec<String>, label: &str) -> Option<String> {
-    match Timestamp::parse(value) {
-        Some(Timestamp::Zoned(_)) => Some(value.to_owned()),
-        Some(Timestamp::Local(_)) => Some(value.replace(' ', "T")),
+    match normalize_timestamp(value) {
+        Some(value) => Some(value),
         None => {
             warnings.push(format!("Invalid {label} in README.md: {value:?}"));
             None
         }
     }
-}
-
-fn link_target(value: &str) -> Option<&str> {
-    let (_, target) = value.strip_prefix('[')?.split_once("](")?;
-    let target = target.strip_suffix(')')?.trim();
-    Some(target.trim_start_matches('<').trim_end_matches('>'))
 }
 
 #[cfg(test)]
@@ -444,7 +412,6 @@ mod tests {
         assert_eq!(ids, ["trace:2026-10-04/later", "trace:2025-04-01/earlier"]);
         assert_eq!(scan.tasks[0].title, "later");
         assert_eq!(scan.tasks[0].date, "2026-10-04");
-        assert_eq!(scan.tasks[0].source, TaskSource::Trace);
         assert_eq!(scan.tasks[0].status, TaskStatus::Unknown(String::new()));
         assert!(scan.tasks[0]
             .warnings
@@ -477,19 +444,10 @@ mod tests {
         );
         assert_eq!(task.status, TaskStatus::InProgress);
         assert_eq!(
-            task.workflow_record_id.as_deref(),
-            Some("TASK-20261004-100703-a12345fedcba")
-        );
-        assert_eq!(
-            task.workflow_reference.as_deref(),
-            Some("../TASK-20261004-100703-a12345fedcba")
-        );
-        assert_eq!(
             task.summary.as_deref(),
             Some("First summary line. Continued.")
         );
-        assert_eq!(task.warnings.len(), 1);
-        assert!(task.warnings[0].contains("Dangling Workflow Record link"));
+        assert!(task.warnings.is_empty(), "{:?}", task.warnings);
     }
 
     #[test]
@@ -551,8 +509,7 @@ mod tests {
         assert_eq!(task.date, "2026-10-04");
         assert_eq!(task.created_at, None);
         assert_eq!(task.status, TaskStatus::Unknown("suspended".into()));
-        assert_eq!(task.workflow_record_id, None);
-        assert_eq!(task.workflow_reference, None);
+
         assert_eq!(task.warnings.len(), 4);
         for detail in [
             "Missing title",
@@ -592,8 +549,7 @@ mod tests {
             Some("2026-11-25T09:30:00+08:00")
         );
         assert_eq!(task.status, TaskStatus::Completed);
-        assert_eq!(task.workflow_record_id, None);
-        assert_eq!(task.workflow_reference, None);
+
         assert_eq!(
             task.summary.as_deref(),
             Some("Summary line one. Summary line two.")
@@ -602,13 +558,13 @@ mod tests {
     }
 
     #[test]
-    fn yaml_frontmatter_title_and_workflow_record_are_parsed() {
+    fn yaml_frontmatter_uses_title_and_ignores_historical_workflow_fields() {
         let trace_root = tempfile::tempdir().unwrap();
         let trace = trace_root.path().join("2026-11-25/linked-frontmatter");
         fs::create_dir_all(&trace).unwrap();
         fs::write(
             trace.join("README.md"),
-            "---\ntitle: 'Quoted ''Title'' #kept'\ndate: 2026-11-24\ncreated_at: 2026-11-24T10:00:00+08:00\nupdated_at: 2026-11-25T10:00:00+08:00\nstatus: in_progress # active\nworkflow_record: TASK-20261124-100000-abcdef123456\n---\n\n# Body Heading Should Not Override\n",
+            "---\ntitle: 'Quoted ''Title'' #kept'\ndate: 2026-11-24\ncreated_at: 2026-11-24T10:00:00+08:00\nupdated_at: 2026-11-25T10:00:00+08:00\nstatus: in_progress # active\nworkflow_record: TASK-20261124-100000-abcdef123456\nworkflow_record_id: [unused, invalid]\n---\n\n# Body Heading Should Not Override\n",
         )
         .unwrap();
 
@@ -620,12 +576,7 @@ mod tests {
         assert_eq!(task.title, "Quoted 'Title' #kept");
         assert_eq!(task.date, "2026-11-24");
         assert_eq!(task.status, TaskStatus::InProgress);
-        assert_eq!(
-            task.workflow_record_id.as_deref(),
-            Some("TASK-20261124-100000-abcdef123456")
-        );
-        assert_eq!(task.warnings.len(), 1);
-        assert!(task.warnings[0].contains("Dangling Workflow Record link"));
+        assert!(task.warnings.is_empty(), "{:?}", task.warnings);
     }
 
     #[test]

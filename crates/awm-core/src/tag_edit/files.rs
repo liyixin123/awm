@@ -264,23 +264,6 @@ fn stage_contents(file: &mut File, bytes: &[u8], perms: Permissions) -> io::Resu
 }
 
 impl Staged<'_> {
-    pub(super) fn snapshot(&self) -> Result<Snapshot, Failure> {
-        #[cfg(unix)]
-        let name = self.name.as_str();
-        #[cfg(windows)]
-        let name = self
-            .temp
-            .as_ref()
-            .expect("staged tempfile")
-            .path()
-            .file_name()
-            .and_then(|name| name.to_str())
-            .expect("ASCII temporary filename");
-        self.dir
-            .read(name)?
-            .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "staged file missing").into())
-    }
-
     #[cfg(unix)]
     pub(super) fn replace(mut self, name: &str) -> Result<(), Failure> {
         let current = Directory::open(self.dir.path.clone())?;

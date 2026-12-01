@@ -1,6 +1,6 @@
 # AWM (Agent Workspace Manager)
 
-AWM provides a unified, read-only view and agent-friendly CLI over the dated task directories in a Workspace.
+AWM provides a desktop view and agent-friendly CLI for browsing and tagging the dated tasks in a Workspace.
 
 ## Language
 
@@ -16,26 +16,17 @@ _Avoid_: Workspace repo
 A single date-stamped, human- and agent-readable task record stored inside the Trace Root.
 _Avoid_: Daily task, folder
 
-**Workflow Record**:
-The structured record of a formal workflow Task, identified by a stable record ID.
-_Avoid_: Formal task, run record
-
 **Task**:
-A unit of work presented to users and agents. It can include a Trace and a Workflow Record.
+A unit of work represented by one Trace.
 _Avoid_: Job, item
 
-**Workflow Type**:
-The named template or category of workflow a Task belongs to.
-_Avoid_: Workflow ID
-
-**Workflow Record ID**:
-The stable identifier assigned to a Workflow Record, also serving as the canonical identifier of a Linked Task.
-_Avoid_: Workflow name
+**Workflow Tag**:
+A tag identifying a workflow used for a Task. The Workspace tag dictionary groups these tags for filtering and usage statistics.
 
 **Task Status**:
 The lifecycle state of a Task (`Pending`, `InProgress`, `Blocked`, `Completed`, `Archived`, or `Unknown`).
 _Avoid_: Stage, phase
 
 **Cleanup Candidate**:
-A disposable scratch or temporary artifact that is safe to reclaim without risking source inputs, metadata, or final deliverables.
+A temporary artifact eligible for the cleanup plan. Its safety level depends on the Task Status.
 _Avoid_: Trash, temp file

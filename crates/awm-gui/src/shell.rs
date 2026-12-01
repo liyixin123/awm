@@ -247,7 +247,7 @@ pub(crate) fn tag_eq(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use awm_core::{TaskSource, TaskStatus};
+    use awm_core::TaskStatus;
 
     #[test]
     fn empty_workspace_does_not_offer_all_tasks() {
@@ -286,19 +286,15 @@ mod tests {
     }
 
     #[test]
-    fn narrowing_results_combines_status_source_search_and_tmp() {
+    fn narrowing_results_combines_status_search_and_tmp() {
         let mut shell = Shell::new("2026-11".parse().unwrap());
         let mut matching = task("review", "2026-11-23");
         matching.title = "Release review".into();
         matching.status = TaskStatus::Unknown("needs-audit".into());
-        matching.source = TaskSource::Linked;
         matching.tmp_bytes = 2048;
         let mut no_tmp = matching.clone();
         no_tmp.id = "no-tmp".into();
         no_tmp.tmp_bytes = 0;
-        let mut wrong_source = matching.clone();
-        wrong_source.id = "trace".into();
-        wrong_source.source = TaskSource::Trace;
         let mut wrong_status = matching.clone();
         wrong_status.id = "completed".into();
         wrong_status.status = TaskStatus::Completed;
@@ -307,7 +303,7 @@ mod tests {
         wrong_title.title = "Incident investigation".into();
         shell.replace_scan(
             ScanResult {
-                tasks: vec![matching, no_tmp, wrong_source, wrong_status, wrong_title],
+                tasks: vec![matching, no_tmp, wrong_status, wrong_title],
                 warnings: Vec::new(),
             },
             HashMap::new(),
@@ -315,7 +311,6 @@ mod tests {
 
         shell.update_filter(|filter| {
             filter.statuses = vec![TaskStatus::Pending, TaskStatus::Unknown(String::new())];
-            filter.source = Some(TaskSource::Linked);
             filter.query = Some("release".into());
             filter.has_tmp = true;
         });
@@ -489,14 +484,9 @@ mod tests {
             created_at: None,
             updated_at: None,
             status: TaskStatus::Pending,
-            source: TaskSource::Trace,
-            workflow_type: None,
-            workflow_record_id: None,
-            workflow_reference: None,
             summary: None,
             tags: Vec::new(),
-            trace_dir: None,
-            workflow_dir: None,
+            trace_dir: Default::default(),
             final_count: 0,
             raw_bytes: 0,
             tmp_bytes: 0,

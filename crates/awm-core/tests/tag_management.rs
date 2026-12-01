@@ -1,6 +1,6 @@
 use awm_core::{
     load_tag_dictionary, scan_workspace, update_task_tags, workspace_stats, DateRange, Month,
-    TagColor, TagEditOp, TagMatchMode, TaskFilter, TaskSource, TaskStatus, TaskSummary, Workspace,
+    TagColor, TagEditOp, TagMatchMode, TaskFilter, TaskStatus, TaskSummary, Workspace,
     WorkspaceOptions,
 };
 use serde_json::json;
@@ -123,54 +123,6 @@ fn scan_handles_all_label_forms_and_recovers_after_invalid_fields() {
 }
 
 #[test]
-fn workflow_tags_survive_colocated_and_detached_linking() {
-    let fixture = Fixture::new();
-    for (name, fields, record_path, tags) in [
-        (
-            "local",
-            "tags: [Trace, AWM]\n",
-            format!("tasks/{DATE}/local/task.json"),
-            json!(["awm", "Local", 1]),
-        ),
-        (
-            "remote",
-            "tags: [Trace, AWM]\nworkflow_record: TASK-20261130-124500-abcdef123456\n",
-            format!("tasks/2026/{RECORD_ID}/task.json"),
-            json!(["awm", "Remote"]),
-        ),
-    ] {
-        fixture.trace(name, &readme(fields));
-        let id = if name == "local" { "local" } else { RECORD_ID };
-        fixture.write(
-            &record_path,
-            &json!({"id": id, "status": "done", "tags": tags}).to_string(),
-        );
-    }
-    let workflow_id = "TASK-20261130-130000-0123456789ab";
-    fixture.write(
-        &format!("tasks/2026/{workflow_id}/task.json"),
-        &json!({"id": workflow_id, "status": "done", "tags": ["Standalone"]}).to_string(),
-    );
-    let scan = scan_workspace(&fixture.workspace());
-    assert_eq!(scan.tasks.len(), 3);
-    let local = scan.tasks.iter().find(|task| task.id == "local").unwrap();
-    let remote = scan.tasks.iter().find(|task| task.id == RECORD_ID).unwrap();
-    let workflow = scan
-        .tasks
-        .iter()
-        .find(|task| task.id == workflow_id)
-        .unwrap();
-    assert_eq!(local.source, TaskSource::Linked);
-    assert_eq!(local.tags, ["Trace", "AWM", "Local"]);
-    assert_eq!(local.warnings.len(), 1);
-    assert!(local.warnings[0].contains("tags"));
-    assert_eq!(remote.source, TaskSource::Linked);
-    assert_eq!(remote.tags, ["Trace", "AWM", "Remote"]);
-    assert_eq!(workflow.source, TaskSource::Workflow);
-    assert_eq!(workflow.tags, ["Standalone"]);
-}
-
-#[test]
 fn dictionary_and_group_stats_share_snapshot_and_task_denominator() {
     let fixture = Fixture::new();
     let config = fixture.write("config/tags.json", r#"{
@@ -282,7 +234,6 @@ fn tag_filter_combines_with_other_conditions_and_search() {
             DATE.parse().unwrap(),
             DATE.parse().unwrap(),
         )),
-        source: Some(TaskSource::Trace),
         statuses: vec![TaskStatus::Completed],
         has_tmp: true,
         query: Some("awm".into()),
@@ -318,12 +269,12 @@ fn edit_replaces_complete_block_and_preserves_unrelated_bytes() {
         TagEditOp::Add(strings(&[" Extra ", "a:b", "foo\\bar\""])),
     )
     .unwrap();
-    assert_eq!(result.before, ["问题排查", "wsi-2.0", "extra"]);
+    assert_eq!(result.before, ["问题排查", "wsi-2.0"]);
     assert_eq!(
         result.after,
-        ["问题排查", "wsi-2.0", "extra", "a:b", "foo\\bar\""]
+        ["问题排查", "wsi-2.0", "Extra", "a:b", "foo\\bar\""]
     );
-    assert_eq!(result.written_paths, [path.clone(), record_path.clone()]);
+    assert_eq!(result.written_paths, std::slice::from_ref(&path));
     let timestamp = chrono::DateTime::parse_from_rfc3339(&result.updated_at).unwrap();
     assert_eq!(
         *timestamp.offset(),
@@ -332,7 +283,7 @@ fn edit_replaces_complete_block_and_preserves_unrelated_bytes() {
     let expected = original
         .replace(
             "tags: # keep tags comment\r\n  - 问题排查\r\n  - wsi-2.0 # keep item comment",
-            r#"tags: ["问题排查", "wsi-2.0", "extra", "a:b", "foo\\bar\""] # keep tags comment"#,
+            r#"tags: ["问题排查", "wsi-2.0", "Extra", "a:b", "foo\\bar\""] # keep tags comment"#,
         )
         .replace(
             "keep tags comment\r\n",
@@ -340,24 +291,13 @@ fn edit_replaces_complete_block_and_preserves_unrelated_bytes() {
         )
         .replace("2026-11-29T00:00:00+00:00", &result.updated_at);
     assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
-    let expected = record_text
-        .replace(
-            "[\"WSI-2.0\", \"extra\"]",
-            &serde_json::to_string(&result.after).unwrap(),
-        )
-        .replace(
-            "\"updated_at\": null",
-            &format!("\"updated_at\": \"{}\"", result.updated_at),
-        );
-    assert_eq!(fs::read(&record_path).unwrap(), expected.as_bytes());
+    assert_eq!(fs::read(&record_path).unwrap(), record_text.as_bytes());
     let fresh = scan_one(&workspace);
     assert_eq!(fresh.tags, result.after);
     assert_eq!(
         fresh.updated_at.as_deref(),
         Some(result.updated_at.as_str())
     );
-    let encoded = serde_json::to_value(result).unwrap();
-    assert_eq!(encoded["before"][2], "extra");
 }
 
 #[test]
@@ -389,7 +329,7 @@ fn edit_inserts_fields_removes_and_clears_using_current_snapshot() {
 }
 
 #[test]
-fn rejects_invalid_metadata_and_tags_before_changing_either_file() {
+fn rejects_invalid_readme_metadata_and_tags_without_writing() {
     let fixture = Fixture::new();
     let path = fixture.trace("demo", &readme("tags: [a]\n"));
     let record_path = path.with_file_name("task.json");
@@ -424,81 +364,49 @@ fn rejects_invalid_metadata_and_tags_before_changing_either_file() {
         assert_eq!(error.code(), code, "{error}");
         assert_eq!(fs::read_to_string(&path).unwrap(), contents);
     }
-    let original = readme("tags: [a]\n");
-    fs::write(&path, &original).unwrap();
-    for invalid in ["[]", "{ bad", "{\"tags\":[],\"tags\":[]}", "{\"tags\": 1}"] {
-        fs::write(&record_path, invalid).unwrap();
-        let error = update_task_tags(&workspace, &task, TagEditOp::Set(vec![])).unwrap_err();
-        assert_eq!(error.code(), "invalid_metadata", "{error}");
-        assert_eq!(error.path(), Some(record_path.as_path()));
-        assert_eq!(fs::read_to_string(&path).unwrap(), original);
-        assert_eq!(fs::read_to_string(&record_path).unwrap(), invalid);
-    }
 }
 
 #[test]
-fn detached_record_labels_cannot_be_removed_through_the_trace() {
+fn tag_edits_ignore_historical_record_links() {
     let fixture = Fixture::new();
-    let now = chrono::Local::now();
-    let old_trace_time = (now - chrono::Duration::days(2)).to_rfc3339();
-    let old_workflow_time = (now - chrono::Duration::days(1)).to_rfc3339();
+
     let original = readme(&format!(
-        "tags: [Trace, AWM]\nworkflow_record: {RECORD_ID}\nupdated_at: {old_trace_time}\n"
+        "tags: [Trace, AWM]\nworkflow_record: {RECORD_ID}\n"
     ));
     let path = fixture.trace("remote", &original);
-    let record = json!({
-        "id": RECORD_ID,
-        "status": "pending",
-        "tags": ["awm", "Remote"],
-        "updated_at": old_workflow_time,
-    })
-    .to_string();
-    let remote = fixture.write(&format!("tasks/2026/{RECORD_ID}/task.json"), &record);
+    let record = r#"{"tags":["Remote"],"status":"pending"}"#;
+    let remote = fixture.write(&format!("tasks/2026/{RECORD_ID}/task.json"), record);
     let workspace = fixture.workspace();
     let task = scan_one(&workspace);
-    assert_eq!(task.status, TaskStatus::Pending);
-    for op in [
-        TagEditOp::Remove(strings(&["rEMOTE"])),
-        TagEditOp::Set(vec![]),
-    ] {
-        let error = update_task_tags(&workspace, &task, op).unwrap_err();
-        assert_eq!(error.code(), "detached_workflow_tag_conflict");
-        assert_eq!(error.path(), Some(remote.as_path()));
-        assert_eq!(fs::read_to_string(&path).unwrap(), original);
-    }
-    let result =
-        update_task_tags(&workspace, &task, TagEditOp::Remove(strings(&["trace"]))).unwrap();
-    assert_eq!(result.before, ["Trace", "AWM", "Remote"]);
-    assert_eq!(result.after, ["AWM", "Remote"]);
-    assert_eq!(result.written_paths, [path]);
-    let refreshed = scan_one(&workspace);
-    assert_eq!(refreshed.tags, result.after);
-    assert_eq!(refreshed.status, TaskStatus::Completed);
-    assert_eq!(fs::read_to_string(&remote).unwrap(), record);
+    let result = update_task_tags(&workspace, &task, TagEditOp::Set(vec![])).unwrap();
+    assert_eq!(result.before, ["Trace", "AWM"]);
+    assert!(result.after.is_empty());
+    assert_eq!(result.written_paths, std::slice::from_ref(&path));
+    assert!(fs::read_to_string(path)
+        .unwrap()
+        .contains(&format!("workflow_record: {RECORD_ID}")));
+    assert_eq!(fs::read_to_string(remote).unwrap(), record);
 }
 
 #[test]
-fn rejects_outside_paths_and_non_trace_tasks() {
+fn rejects_paths_outside_trace_root() {
     let fixture = Fixture::new();
     fixture.trace("demo", &readme(""));
     let workspace = fixture.workspace();
     let mut task = scan_one(&workspace);
     let outside = fixture.write("tasks-other/demo/README.md", &readme(""));
-    task.trace_dir = Some(outside.parent().unwrap().into());
+    task.trace_dir = outside.parent().unwrap().into();
     let error = update_task_tags(&workspace, &task, TagEditOp::Set(vec![])).unwrap_err();
     assert_eq!(error.code(), "unsafe_path");
-    task.trace_dir = Some(fixture.repo.join("tasks/../tasks-other/demo"));
+    task.trace_dir = fixture.repo.join("tasks/../tasks-other/demo");
     let error = update_task_tags(&workspace, &task, TagEditOp::Set(vec![])).unwrap_err();
     assert_eq!(error.code(), "unsafe_path");
-    task.trace_dir = None;
-    let error = update_task_tags(&workspace, &task, TagEditOp::Set(vec![])).unwrap_err();
-    assert_eq!(error.code(), "missing_trace");
     assert_eq!(fs::read_to_string(outside).unwrap(), readme(""));
 }
 
 #[cfg(any(unix, windows))]
 #[test]
-fn refuses_file_symlinks_in_both_metadata_locations() {
+fn refuses_to_edit_symlinked_readme_and_ignores_symlinked_task_json() {
     #[cfg(unix)]
     use std::os::unix::fs::symlink as symlink_file;
     #[cfg(windows)]
@@ -512,11 +420,8 @@ fn refuses_file_symlinks_in_both_metadata_locations() {
     let task = scan_one(&workspace);
     let auxiliary = path.with_file_name("task.json");
     symlink_file(&outside, &auxiliary).unwrap();
-    let error = update_task_tags(&workspace, &task, TagEditOp::Set(strings(&["new"]))).unwrap_err();
-    assert_eq!(error.code(), "unsafe_path");
-    assert_eq!(error.path(), Some(auxiliary.as_path()));
-    assert_eq!(fs::read_to_string(&path).unwrap(), original);
-    fs::remove_file(auxiliary).unwrap();
+    update_task_tags(&workspace, &task, TagEditOp::Set(strings(&["new"]))).unwrap();
+    assert!(fs::symlink_metadata(&auxiliary).unwrap().is_symlink());
     fs::remove_file(&path).unwrap();
     symlink_file(&outside, &path).unwrap();
     let error = update_task_tags(&workspace, &task, TagEditOp::Set(strings(&["new"]))).unwrap_err();
@@ -559,7 +464,7 @@ fn refuses_directory_symlinks_and_junctions() {
     let link = day_dir.join("symbolic");
     symlink_dir(target, &link).unwrap();
     for alias in [junction, link] {
-        task.trace_dir = Some(alias.clone());
+        task.trace_dir = alias.clone();
         let error =
             update_task_tags(&workspace, &task, TagEditOp::Set(strings(&["new"]))).unwrap_err();
         assert_eq!(error.code(), "unsafe_path", "{error}");
@@ -570,7 +475,7 @@ fn refuses_directory_symlinks_and_junctions() {
 
 #[cfg(windows)]
 #[test]
-fn windows_second_replacement_sharing_violation_restores_readme() {
+fn windows_sharing_violation_leaves_readme_intact() {
     use std::os::windows::fs::OpenOptionsExt;
 
     let fixture = Fixture::new();
@@ -583,13 +488,12 @@ fn windows_second_replacement_sharing_violation_restores_readme() {
     let hold = fs::OpenOptions::new()
         .read(true)
         .share_mode(1)
-        .open(&record_path)
+        .open(&path)
         .unwrap();
     let error =
         update_task_tags(&workspace, &task, TagEditOp::Set(strings(&["after"]))).unwrap_err();
     assert_eq!(error.code(), "io_error", "{error}");
-    assert_eq!(error.path(), Some(record_path.as_path()));
-    assert!(error.written_paths().is_empty());
+    assert_eq!(error.path(), Some(path.as_path()));
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
     assert_eq!(fs::read_to_string(&record_path).unwrap(), record);
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 2);

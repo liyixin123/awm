@@ -2,8 +2,8 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use awm_core::{
     scan_workspace, task_cleanup_plan, update_task_tags, workspace_stats, CleanupOptions, Month,
-    ScanResult, TagEditError, TagEditOp, TagGroupStats, TaskFilter, TaskSource, TaskStatus,
-    TaskSummary, Workspace, WorkspaceError, WorkspaceOptions,
+    ScanResult, TagEditError, TagEditOp, TagGroupStats, TaskFilter, TaskStatus, TaskSummary,
+    Workspace, WorkspaceError, WorkspaceOptions,
 };
 use chrono::{Local, NaiveDate};
 use gpui::{
@@ -258,7 +258,6 @@ impl WorkspaceView {
             .bg(theme.background)
             .child(self.date_menu(cx))
             .child(self.status_menu(cx))
-            .child(self.source_menu(cx))
             .child(self.tag_filter(cx))
             .child(
                 div().flex_1().min_w(px(100.)).pr_2().child(
@@ -387,35 +386,6 @@ impl WorkspaceView {
                         });
                     },
                 ));
-            }
-            menu
-        })
-    }
-
-    fn source_menu(&self, cx: &Context<Self>) -> impl gpui::IntoElement {
-        let selected = self.shell.filter().source;
-        let view = cx.weak_entity();
-        dropdown(
-            "source-filter",
-            selected.map_or("All sources", source_label),
-        )
-        .dropdown_menu(move |mut menu, _, _| {
-            for source in [
-                None,
-                Some(TaskSource::Trace),
-                Some(TaskSource::Workflow),
-                Some(TaskSource::Linked),
-            ] {
-                let view = view.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(source.map_or("All sources", source_label))
-                        .checked(selected == source)
-                        .on_click(move |_, _, cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                view.update_filter(|filter| filter.source = source, cx)
-                            });
-                        }),
-                );
             }
             menu
         })
@@ -595,11 +565,6 @@ impl WorkspaceView {
                     .text_color(theme.muted_foreground)
                     .whitespace_nowrap()
                     .child(task.date.clone())
-                    .child(chip(
-                        source_label(task.source),
-                        theme.accent,
-                        theme.accent_foreground,
-                    ))
                     .child(format!("{} final", task.final_count))
                     .when(task.tmp_bytes > 0, |row| {
                         row.child(chip(
@@ -722,18 +687,13 @@ fn edit_tags_and_rescan(
     op: TagEditOp,
 ) -> (Option<WorkspaceSnapshot>, Option<String>) {
     let error = update_task_tags(&workspace, task, op).err();
-    // A two-file edit can fail after one file has changed. Reload that state too.
-    let rescan = error
-        .as_ref()
-        .is_none_or(|error| !error.written_paths().is_empty());
-    let snapshot = rescan.then(|| scan_snapshot(workspace));
+    let snapshot = error.is_none().then(|| scan_snapshot(workspace));
     (snapshot, error.as_ref().map(tag_edit_message))
 }
 
 fn tag_edit_message(error: &TagEditError) -> String {
     match error.code() {
         "missing_frontmatter" => "请先将 README.md 迁移为 YAML Frontmatter。".into(),
-        "missing_trace" => "此任务没有可编辑的留痕。".into(),
         _ => error.to_string(),
     }
 }
@@ -791,14 +751,6 @@ pub(crate) fn status_color(status: &TaskStatus, cx: &App) -> Hsla {
         TaskStatus::Completed => theme.success,
         TaskStatus::Archived => theme.muted_foreground,
         TaskStatus::Unknown(_) => theme.border,
-    }
-}
-
-pub(crate) fn source_label(source: TaskSource) -> &'static str {
-    match source {
-        TaskSource::Trace => "Trace",
-        TaskSource::Workflow => "Workflow",
-        TaskSource::Linked => "Linked",
     }
 }
 

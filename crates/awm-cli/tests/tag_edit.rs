@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 const TRACE: &str = "tasks/2026-10-04/feature";
-const TASK_ID: &str = "TASK-20261004-120000-a12345fedcba";
+const TASK_ID: &str = "trace:2026-10-04/feature";
 const README: &str = "---\r\nstatus: pending\r\nupdated_at: 2026-10-04T10:00:00+08:00\r\ntags: [项目, First]\r\nextra: keep # comment\r\n---\r\n# Feature\r\n\r\nBody stays verbatim.\r\n";
 const RECORD: &str = r#"{"id":"TASK-20261004-120000-a12345fedcba","status":"pending","tags":["first","record"],"extra":{"keep":true}}"#;
 
@@ -37,38 +37,35 @@ fn envelope(root: &Path, output: &Output) -> Value {
 }
 
 #[test]
-fn edits_and_clears_colocated_metadata_through_all_target_forms() {
+fn edits_only_readme_through_all_target_forms() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
     let readme_path = format!("{TRACE}/README.md");
     let record_path = format!("{TRACE}/task.json");
     write(root, &readme_path, README);
     write(root, &record_path, RECORD);
-    let written_paths = json!([
-        root.join(&readme_path).canonicalize().unwrap(),
-        root.join(&record_path).canonicalize().unwrap()
-    ]);
+    let written_paths = json!([root.join(&readme_path).canonicalize().unwrap()]);
 
     for (action, target, args, before, after) in [
         (
             "add",
             TASK_ID,
             vec![" first ", "New", "new", "跟进"],
-            json!(["项目", "First", "record"]),
-            json!(["项目", "First", "record", "New", "跟进"]),
+            json!(["项目", "First"]),
+            json!(["项目", "First", "New", "跟进"]),
         ),
         (
             "remove",
             "./tasks/2026-10-04/feature/",
             vec!["FIRST", "跟进"],
-            json!(["项目", "First", "record", "New", "跟进"]),
-            json!(["项目", "record", "New"]),
+            json!(["项目", "First", "New", "跟进"]),
+            json!(["项目", "New"]),
         ),
         (
             "set",
-            "a12345",
+            "/feature",
             vec!["替换", "Replacement"],
-            json!(["项目", "record", "New"]),
+            json!(["项目", "New"]),
             json!(["替换", "Replacement"]),
         ),
         (
@@ -102,12 +99,7 @@ fn edits_and_clears_colocated_metadata_through_all_target_forms() {
             readme.ends_with("---\r\n# Feature\r\n\r\nBody stays verbatim.\r\n"),
             "{readme}"
         );
-        let record: Value =
-            serde_json::from_slice(&fs::read(root.join(&record_path)).unwrap()).unwrap();
-        assert_eq!(
-            record,
-            json!({"id": TASK_ID, "status": "pending", "extra": {"keep": true}, "tags": after, "updated_at": updated_at})
-        );
+        assert_eq!(fs::read_to_string(root.join(&record_path)).unwrap(), RECORD);
         let show = run(root, &["show", TASK_ID, "--json"]);
         assert!(show.status.success(), "{show:?}");
         assert_eq!(envelope(root, &show)["data"]["task"]["tags"], after);
@@ -178,7 +170,7 @@ fn edit_failures_return_resolution_or_core_errors_without_writing() {
     let legacy = "tasks/2026-10-04/legacy/README.md";
     let missing = "tasks/2026-10-04/no-readme/README.md";
     let directory = "tasks/2026-10-04/directory/README.md";
-    let broken = "tasks/2026-10-04/broken/task.json";
+    let broken = "tasks/2026-10-04/broken/README.md";
     let workflow = "TASK-20261004-130000-0123456789ab";
     let legacy_contents = "# Legacy\n- **Tags**: old\n";
     let record_contents = format!(r#"{{"id":"{workflow}","status":"pending"}}"#);
@@ -186,9 +178,8 @@ fn edit_failures_return_resolution_or_core_errors_without_writing() {
     for (path, content) in [
         (readme.as_str(), README),
         ("tasks/2026-10-04/feature-copy/README.md", README),
-        ("tasks/2026-10-04/broken/README.md", README),
         (legacy, legacy_contents),
-        (broken, "{invalid"),
+        (broken, "---\ntags: [old]\n"),
         (workflow_path.as_str(), record_contents.as_str()),
         ("tasks/2026-10-04/no-readme/tmp/draft.txt", "draft"),
     ] {
@@ -231,7 +222,7 @@ fn edit_failures_return_resolution_or_core_errors_without_writing() {
             "new",
             "invalid_metadata",
             Some(broken),
-            "task.json",
+            "unclosed YAML frontmatter",
         ),
         (
             "directory",
@@ -240,7 +231,7 @@ fn edit_failures_return_resolution_or_core_errors_without_writing() {
             Some(directory),
             "ordinary",
         ),
-        (workflow, "new", "missing_trace", None, "Task has no Trace"),
+        (workflow, "new", "task_not_found", None, "was not found"),
     ] {
         let output = run(root, &["tag", "add", target, tag, "--json"]);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -277,7 +268,10 @@ fn edit_failures_return_resolution_or_core_errors_without_writing() {
         fs::read_to_string(root.join(legacy)).unwrap(),
         legacy_contents
     );
-    assert_eq!(fs::read_to_string(root.join(broken)).unwrap(), "{invalid");
+    assert_eq!(
+        fs::read_to_string(root.join(broken)).unwrap(),
+        "---\ntags: [old]\n"
+    );
     assert_eq!(
         fs::read_to_string(root.join(workflow_path)).unwrap(),
         record_contents

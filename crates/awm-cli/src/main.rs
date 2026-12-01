@@ -4,8 +4,8 @@ mod stats;
 mod tag;
 
 use awm_core::{
-    scan_workspace, Month, TagMatchMode, TaskFilter, TaskResolveError, TaskSource, TaskStatus,
-    Workspace, WorkspaceError, WorkspaceOptions,
+    scan_workspace, Month, TagMatchMode, TaskFilter, TaskResolveError, TaskStatus, Workspace,
+    WorkspaceError, WorkspaceOptions,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
@@ -47,13 +47,10 @@ struct ListArgs {
     #[arg(long, value_name = "YYYY-MM")]
     month: Option<Month>,
 
-    /// Show Tasks of the specified source
-    #[arg(long, value_name = "trace|workflow|linked")]
-    source: Option<TaskSource>,
     /// Show Tasks with any of the specified statuses
     #[arg(long = "status", value_delimiter = ',', value_name = "STATUS", value_parser = parse_status)]
     statuses: Vec<TaskStatus>,
-    /// Search title, summary, Workflow Type, Workflow Record ID, and tags
+    /// Search title, summary, and tags
     #[arg(long, value_name = "TEXT")]
     query: Option<String>,
     /// Show Tasks with non-empty temporary artifacts
@@ -180,7 +177,6 @@ fn list_tasks(workspace: &Workspace, json: bool, args: ListArgs) -> ExitCode {
     let filter = TaskFilter {
         month: args.month,
         date_range: None,
-        source: args.source,
         statuses: args.statuses,
         query: args.query,
         has_tmp: args.has_tmp,
@@ -218,15 +214,14 @@ fn list_tasks(workspace: &Workspace, json: bool, args: ListArgs) -> ExitCode {
         ""
     };
     println!(
-        "{:<10} {:<12} {:<8} {:>6} {:>9} {:>9} {:>11} {:>4}  ID  TITLE{tag_header}",
-        "DATE", "STATUS", "SOURCE", "FILES", "RAW BYTES", "TMP BYTES", "FINAL BYTES", "WARN"
+        "{:<10} {:<12} {:>6} {:>9} {:>9} {:>11} {:>4}  ID  TITLE{tag_header}",
+        "DATE", "STATUS", "FILES", "RAW BYTES", "TMP BYTES", "FINAL BYTES", "WARN"
     );
     for task in scan.tasks {
         print!(
-            "{:<10} {:<12} {:<8} {:>6} {:>9} {:>9} {:>11} {:>4}  {}  {}",
+            "{:<10} {:<12} {:>6} {:>9} {:>9} {:>11} {:>4}  {}  {}",
             task.date,
             task.status.as_str(),
-            task.source.as_str(),
             task.final_count,
             task.raw_bytes,
             task.tmp_bytes,

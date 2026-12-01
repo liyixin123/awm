@@ -1,22 +1,17 @@
-use awm_core::{DateRange, Month, TaskFilter, TaskSource, TaskStatus, TaskSummary};
+use awm_core::{DateRange, Month, TaskFilter, TaskStatus, TaskSummary};
 use chrono::NaiveDate;
 
 fn sample_task() -> TaskSummary {
     TaskSummary {
-        id: "TASK-20260228-120000-a12345fedcba".into(),
+        id: "trace:2026-02-28/launch".into(),
         title: "Café launch".into(),
         date: "2026-02-28".into(),
         created_at: None,
         updated_at: None,
         status: TaskStatus::Completed,
-        source: TaskSource::Linked,
-        workflow_type: Some("Release Report".into()),
-        workflow_record_id: Some("TASK-20260228-120000-a12345fedcba".into()),
-        workflow_reference: None,
         summary: Some("Measurements are ready".into()),
-        tags: Vec::new(),
-        trace_dir: None,
-        workflow_dir: None,
+        tags: vec!["release".into()],
+        trace_dir: "tasks/2026-02-28/launch".into(),
         final_count: 1,
         raw_bytes: 100,
         tmp_bytes: 4,
@@ -26,18 +21,14 @@ fn sample_task() -> TaskSummary {
 }
 
 #[test]
-fn filters_by_task_date_and_source_together() {
+fn filters_by_task_month() {
     let task = sample_task();
     let mut filter = TaskFilter {
         month: Some("2026-02".parse().unwrap()),
-        source: Some(TaskSource::Linked),
         ..TaskFilter::default()
     };
     assert!(filter.matches(&task));
 
-    filter.source = Some(TaskSource::Workflow);
-    assert!(!filter.matches(&task));
-    filter.source = None;
     filter.month = Some("2026-03".parse().unwrap());
     assert!(!filter.matches(&task));
 }
@@ -59,10 +50,10 @@ fn accepts_any_selected_canonical_status() {
 }
 
 #[test]
-fn searches_title_summary_workflow_type_and_workflow_record_id() {
+fn searches_title_summary_and_tags() {
     let task = sample_task();
     let mut filter = TaskFilter::default();
-    for query in ["CAFÉ", "Ready", "rELEASE", "a12345FEDCBA"] {
+    for query in ["CAFÉ", "Ready", "rELEASE"] {
         filter.query = Some(query.into());
         assert!(filter.matches(&task), "{query}");
     }
@@ -163,12 +154,11 @@ fn date_range_matches_task_date_even_when_timestamps_differ() {
 }
 
 #[test]
-fn date_range_composes_with_status_source_query_and_tmp_filters() {
+fn date_range_composes_with_status_query_and_tmp_filters() {
     let base = sample_task();
     let filter = TaskFilter {
         date_range: Some(DateRange::inclusive(date(2026, 2, 20), date(2026, 3, 2))),
         statuses: vec![TaskStatus::Completed],
-        source: Some(TaskSource::Linked),
         query: Some("launch".into()),
         has_tmp: true,
         ..TaskFilter::default()
@@ -182,10 +172,6 @@ fn date_range_composes_with_status_source_query_and_tmp_filters() {
     let mut wrong_status = base.clone();
     wrong_status.status = TaskStatus::Pending;
     assert!(!filter.matches(&wrong_status));
-
-    let mut wrong_source = base.clone();
-    wrong_source.source = TaskSource::Trace;
-    assert!(!filter.matches(&wrong_source));
 
     let mut wrong_title = base.clone();
     wrong_title.title = "Other task".into();

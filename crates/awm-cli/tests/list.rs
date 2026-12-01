@@ -71,7 +71,7 @@ fn list_reports_trace_tasks_in_json_and_the_human_readable_table() {
     assert_eq!(envelope["warnings"], serde_json::json!([]));
     assert_eq!(envelope["data"][0]["id"], "trace:2026-10-04/demo");
     assert_eq!(envelope["data"][0]["title"], "Fixture Task");
-    assert_eq!(envelope["data"][0]["source"], "trace");
+    assert!(envelope["data"][0].get("source").is_none());
     assert_eq!(envelope["data"][0]["status"], "completed");
     assert_eq!(envelope["data"][0]["final_count"], 1);
     assert_eq!(envelope["data"][0]["final_bytes"], 7);
@@ -80,6 +80,7 @@ fn list_reports_trace_tasks_in_json_and_the_human_readable_table() {
     assert!(table.status.success());
     let table = String::from_utf8(table.stdout).unwrap();
     assert!(table.contains("STATUS"));
+    assert!(!table.lines().next().unwrap().contains("SOURCE"));
     assert!(table.contains("trace:2026-10-04/demo"));
     assert!(table.contains("Fixture Task"));
 }
@@ -169,72 +170,16 @@ fn explicit_invalid_root_paths_fail_even_when_a_workspace_is_discoverable() {
 }
 
 #[test]
-fn list_filters_all_sources_in_json_and_table_formats() {
+fn list_rejects_removed_source_flag() {
     let fixture = fixture();
-    let cwd = fixture.path().join("cwd");
-    fs::create_dir(cwd.join("workflows")).unwrap();
-    let linked_id = "TASK-20261004-120000-a12345fedcba";
-    let standalone_id = "TASK-20261004-130000-0123456789ab";
-    for (id, title) in [
-        (linked_id, "Record Behind Trace"),
-        (standalone_id, "Workflow Only"),
-    ] {
-        let path = cwd.join("tasks/2026").join(id);
-        fs::create_dir_all(&path).unwrap();
-        fs::write(
-            path.join("task.json"),
-            serde_json::json!({
-                "id": id, "title": title, "status": "pending", "created_at": "2026-10-04T06:00:00Z"
-            })
-            .to_string(),
-        )
+    let output = awm(fixture.path())
+        .args(["list", "--source", "trace"])
+        .output()
         .unwrap();
-    }
-    for (name, title, reference) in [
-        ("trace", "Trace Only", "无"),
-        ("linked", "Linked Title", linked_id),
-    ] {
-        let path = cwd.join("tasks/2026-10-04").join(name);
-        fs::create_dir_all(&path).unwrap();
-        fs::write(path.join("README.md"), format!(
-            "# {title}\n- **Date**: 2026-10-04\n- **Status**: pending\n- **Workflow Record**: {reference}\n"
-        )).unwrap();
-    }
-    for (source, id) in [
-        ("trace", "trace:2026-10-04/trace"),
-        ("workflow", standalone_id),
-        ("linked", linked_id),
-    ] {
-        let mut cmd = awm(fixture.path());
-        cmd.args(["list", "--source", source]);
-        let table = cmd.output().unwrap();
-        assert!(
-            table.status.success(),
-            "{}",
-            String::from_utf8_lossy(&table.stderr)
-        );
-        let table = String::from_utf8(table.stdout).unwrap();
-        assert_eq!(table.lines().count(), 2, "{table}");
-        assert!(table.lines().next().unwrap().contains("SOURCE"));
-        assert!(table
-            .lines()
-            .nth(1)
-            .unwrap()
-            .split_ascii_whitespace()
-            .any(|cell| cell == source));
-        assert!(table.contains(id), "{table}");
-
-        let output = cmd.arg("--json").output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(envelope["data"].as_array().unwrap().len(), 1);
-        assert_eq!(envelope["data"][0]["id"], id);
-        assert_eq!(envelope["data"][0]["source"], source);
-    }
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .contains("--source"));
 }
 
 #[test]
@@ -258,9 +203,9 @@ fn list_composes_all_filters_in_json_and_the_human_readable_table() {
     let cwd = fixture.path().join("cwd");
     fs::create_dir(cwd.join("workflows")).unwrap();
 
-    let matching = "TASK-20261008-120000-000000000001";
-    let unfamiliar_status = "TASK-20261002-120000-000000000002";
-    for (id, date, status, workflow, scratch_contents) in [
+    let matching = "matching";
+    let unfamiliar_status = "unknown";
+    for (id, date, status, tag, scratch_contents) in [
         (matching, "2026-10-08", "pending", "metric", "scratch"),
         (
             unfamiliar_status,
@@ -269,67 +214,28 @@ fn list_composes_all_filters_in_json_and_the_human_readable_table() {
             "metric",
             "scratch",
         ),
-        (
-            "TASK-20261004-120000-000000000003",
-            "2026-10-04",
-            "completed",
-            "metric",
-            "scratch",
-        ),
-        (
-            "TASK-20260904-120000-000000000004",
-            "2026-09-04",
-            "pending",
-            "metric",
-            "scratch",
-        ),
-        (
-            "TASK-20261004-120000-000000000005",
-            "2026-10-04",
-            "pending",
-            "other",
-            "scratch",
-        ),
-        (
-            "TASK-20261004-120000-000000000006",
-            "2026-10-04",
-            "pending",
-            "metric",
-            "",
-        ),
+        ("excluded-3", "2026-10-04", "completed", "metric", "scratch"),
+        ("excluded-4", "2026-09-04", "pending", "metric", "scratch"),
+        ("excluded-5", "2026-10-04", "pending", "other", "scratch"),
+        ("excluded-6", "2026-10-04", "pending", "metric", ""),
     ] {
-        let path = cwd.join("tasks/2026").join(id);
+        let path = cwd.join("tasks").join(date).join(id);
         let scratch = path.join("runs/demo/scratch");
         fs::create_dir_all(&scratch).unwrap();
         fs::write(scratch.join("output.txt"), scratch_contents).unwrap();
         fs::write(scratch.join("README.MD"), "protected").unwrap();
         fs::write(
-            path.join("task.json"),
-            serde_json::json!({
-                "id": id, "title": "Workflow Record", "status": status, "workflow": workflow,
-                "created_at": format!("{date}T12:00:00Z")
-            })
-            .to_string(),
+            path.join("README.md"),
+            format!("---\ndate: {date}\nstatus: {status}\ntags: [{tag}]\n---\n# Task {id}\n"),
         )
         .unwrap();
     }
-
-    let trace = cwd.join("tasks/2026-10-04/metric");
-    fs::create_dir_all(trace.join("tmp")).unwrap();
-    fs::write(trace.join("tmp/draft.txt"), "scratch").unwrap();
-    fs::write(
-        trace.join("README.md"),
-        "# Trace with metric details\n- **Date**: 2026-10-04\n- **Status**: Pending\n",
-    )
-    .unwrap();
 
     let mut command = awm(fixture.path());
     command.args([
         "list",
         "--month",
         "2026-10",
-        "--source",
-        "workflow",
         "--status",
         "pending,unknown",
         "--query",
@@ -357,6 +263,6 @@ fn list_composes_all_filters_in_json_and_the_human_readable_table() {
     let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
     let tasks = envelope["data"].as_array().unwrap();
     assert_eq!(tasks.len(), 2);
-    assert_eq!(tasks[0]["id"], matching);
-    assert_eq!(tasks[1]["id"], unfamiliar_status);
+    assert_eq!(tasks[0]["id"], "trace:2026-10-08/matching");
+    assert_eq!(tasks[1]["id"], "trace:2026-10-02/unknown");
 }
