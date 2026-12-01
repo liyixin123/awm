@@ -32,8 +32,9 @@ awm/
 | 命令 | 用途 |
 | --- | --- |
 | `just build` / `just build-release` | 构建整个 workspace 的调试版 / 发布版 |
+| `just release temporary` / `just release formal` | 预览本地临时包 / 正式包发布计划 |
 | `just pack` | 在当前平台编译发布版并打包（Windows 生成 Inno Setup `.exe`，macOS 生成 `.dmg`，输出到 `output/`） |
-| `just test-pack` | 运行跨平台打包脚本的单元测试 |
+| `just test-pack` | 运行本地发布与跨平台打包的单元测试 |
 | `just check` / `just lint` | 检查所有 Cargo target / 运行 Clippy |
 | `just test` / `just test-core-cli` | 运行全部测试 / 只测试 Core 和 CLI |
 | `just test-gui` | 运行 GUI 逻辑测试，无需启动桌面应用 |
@@ -49,7 +50,24 @@ awm/
 
 ### 跨平台打包
 
-在 Windows 或 macOS 上均可在仓库根目录执行 `just pack`（依赖 Python 3；打包元信息见 [release.toml](./release.toml)），产物统一输出到 `output/`，命名包含平台与架构（如 `awm_<version>_<date>_macos_arm64.dmg` / `awm_<version>_<date>_windows_x64.exe`）：
+在 Windows 或 macOS 上，从仓库根目录运行 `just release` 制作本地发布包。内部试用选择 `temporary`，文件名带 `_temporary` 后缀。正式包选择 `formal`，沿用 `awm_<version>_<date>_<platform>_<arch>` 的命名。打包元信息见 [release.toml](./release.toml)。
+
+```text
+just release temporary
+just release temporary --execute PREVIEW_ID
+just release formal --allow-release-edits
+just release formal --allow-release-edits --execute PREVIEW_ID
+```
+
+第一条对应命令默认只读，也可显式使用 `--preview`。预览列出包类型、Cargo workspace 版本、平台和架构、HEAD 可达的基准标签、变更日志范围、目标文件及冲突。基准默认为最高可达版本标签，临时包优先取可达的当前版本标签。确认预览后，将 `PREVIEW_ID` 替换为输出中的实际值，再执行对应的第二条命令。日期、版本、发布输入或 Git 状态变化时需要重新预览。已有同名文件时，须先另行处理该文件再预览。
+
+默认要求工作树干净。`--allow-release-edits` 仅允许 `Cargo.toml`、`Cargo.lock`、`release.toml` 和 `ChangeLog.md` 的待发布变更，预览和执行需使用相同参数。两个包类型均使用 `MAJOR.MINOR.PATCH` 版本。正式包要求版本高于最新可达标签，而且本地不存在同名版本标签。
+
+执行时从 Git 范围生成变更日志草稿，并在独立的 Cargo 目标目录中运行原生 `cargo build --workspace --release --locked`。新版本会将 `[Unreleased]` 正文与 Git 提交记录一起纳入该版本。已有同版变更日志时保留原文。当前版本标签可达时，临时包在同捆日志的 `[Unreleased]` 中补充该标签之后的提交。构建成功才定稿，临时包把日志写入打包暂存目录，正式包同时更新仓库的 `ChangeLog.md`。正式日志定稿后若打包失败，会留在仓库中供下次重试。安装包包含此次构建的 GUI、CLI 和变更日志，经 Windows PE 头检查或 macOS 磁盘镜像验证后才写入 `output/` 并打印 SHA-256。输出文件系统需支持硬链接，以免并发发布覆盖已有产物。
+
+提交与打标签需另行明确授权。只有明确要求归档到 AnyShare 时，才走单独的 `software-formal-release` 流程。
+
+开发者可直接使用低层 `just pack` 验证打包模板或重打已有二进制。两个入口都使用以下平台工具：
 
 - **Windows**：需要 Inno Setup 6（`ISCC.exe`）与 Windows SDK 的 `fxc.exe`，默认生成 `.exe` 安装包（含桌面/开始菜单快捷方式与可选加入 `PATH`）。
 - **macOS**：仅依赖系统自带的 `codesign`、`hdiutil`、`ditto`，默认组装 `AWM.app`（同时包含 `awm-gui` 与 `awm` CLI）、执行 ad-hoc 签名（设置 `APPLE_SIGN_IDENTITY` 时改用指定开发者证书），并生成 `.dmg`。将 `AWM.app` 拖入 `/Applications` 后，可将同捆 CLI 软链到 `PATH`：

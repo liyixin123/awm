@@ -18,6 +18,10 @@ build-release:
 pack *args:
     {{python}} scripts/pack.py {{args}}
 
+# Preview a temporary or formal local package, or execute a reviewed preview.
+release kind *args:
+    {{python}} -B scripts/local_release.py {{kind}} {{args}}
+
 # Run packaging script unit tests.
 test-pack:
     {{python}} -m unittest discover -s scripts -p "test_*.py"

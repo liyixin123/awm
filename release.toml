@@ -14,7 +14,7 @@ include = ["awm-gui", "awm"]
 exclude = []
 
 [files]
-extra = ["README.md"]
+extra = ["README.md", "ChangeLog.md"]
 
 [packaging]
 naming = "tool"

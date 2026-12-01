@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import plistlib
 import stat
 import sys
@@ -150,8 +151,9 @@ class MacosBackendTests(unittest.TestCase):
             self.assertTrue(plist_file.is_file())
             parsed_plist = plistlib.loads(plist_file.read_bytes())
             self.assertEqual(parsed_plist["CFBundleIconFile"], "AppIcon")
-            self.assertTrue(bool(bundled_gui.stat().st_mode & stat.S_IXUSR))
-            self.assertTrue(bool(bundled_cli.stat().st_mode & stat.S_IXUSR))
+            if os.name == "posix":
+                self.assertTrue(bool(bundled_gui.stat().st_mode & stat.S_IXUSR))
+                self.assertTrue(bool(bundled_cli.stat().st_mode & stat.S_IXUSR))
 
 
 if __name__ == "__main__":

@@ -231,16 +231,21 @@ def compute_build_date(sources: list[Path]) -> str:
     return datetime.fromtimestamp(max(src.stat().st_mtime for src in sources)).strftime("%Y%m%d")
 
 
-def build_release(plat: str, root: Path = ROOT, extra_env: dict[str, str] | None = None) -> None:
+def build_release(
+    plat: str,
+    root: Path = ROOT,
+    extra_env: dict[str, str] | None = None,
+    *,
+    target_dir: Path | None = None,
+) -> None:
     env = os.environ.copy()
     if extra_env:
         env.update(extra_env)
 
-    print(f"[build] cargo build --workspace --release --locked ({plat})")
-    res = subprocess.run(
-        ["cargo", "build", "--workspace", "--release", "--locked"],
-        cwd=root,
-        env=env,
-    )
+    args = ["cargo", "build", "--workspace", "--release", "--locked"]
+    if target_dir is not None:
+        args.extend(["--target-dir", str(target_dir)])
+    print(f"[build] cargo build --workspace --release --locked ({plat})", flush=True)
+    res = subprocess.run(args, cwd=root, env=env)
     if res.returncode != 0:
         raise PackError(f"cargo build failed with exit code {res.returncode}")
