@@ -11,3 +11,7 @@ Uses the five default canonical triage labels (`needs-triage`, `needs-info`, `re
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at repo root). See `docs/agents/domain.md`.
+
+## WSL build & verification
+
+On WSL2, always build and verify with Windows native Cargo/Just outside the sandbox via `cmd.exe /c "cd /d E:\Repo\rust_project\awm && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked && cargo test --workspace --locked" < /dev/null` (running `cmd.exe` inside a restricted sandbox fails with WSL `vsock` errors; never compile or verify with Linux `cargo`).
