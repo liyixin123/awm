@@ -236,6 +236,34 @@ def seal_changelog(plan: ReleasePlan, staged_changelog: Path) -> None:
     staged_changelog.write_bytes(plan.notes)
 
 
+def verify_windows_subsystem(path: Path, expected: int) -> None:
+    error = f"{path.name}: expected PE subsystem {expected}"
+    with path.open("rb") as binary:
+        dos = binary.read(64)
+        if len(dos) != 64 or dos[:2] != b"MZ":
+            raise common.PackError(f"{error}, actual unavailable (invalid DOS header)")
+        pe_offset = int.from_bytes(dos[60:64], "little")
+        if pe_offset < len(dos):
+            raise common.PackError(f"{error}, actual unavailable (invalid PE offset)")
+        binary.seek(pe_offset)
+        # PE signature (4 bytes) followed by the COFF header (20 bytes).
+        pe = binary.read(24)
+        if len(pe) != 24 or pe[:4] != b"PE\0\0":
+            raise common.PackError(f"{error}, actual unavailable (invalid PE signature or truncated COFF header)")
+        optional_size = int.from_bytes(pe[20:22], "little")
+        optional = binary.read(optional_size)
+        if len(optional) != optional_size:
+            raise common.PackError(f"{error}, actual unavailable (truncated PE optional header)")
+        magic = int.from_bytes(optional[:2], "little")
+        # Fixed optional header sizes before the data directories for PE32 and PE32+.
+        minimum_size = {0x10B: 96, 0x20B: 112}.get(magic)
+        if minimum_size is None or optional_size < minimum_size:
+            raise common.PackError(f"{error}, actual unavailable (invalid PE optional header)")
+        actual = int.from_bytes(optional[68:70], "little")
+    if actual != expected:
+        raise common.PackError(f"{error}, actual {actual}")
+
+
 def verify_installer(path: Path, platform: str) -> str:
     if not path.is_file() or path.stat().st_size == 0:
         raise common.PackError(f"Missing or empty installer: {path}")
@@ -276,6 +304,10 @@ def execute(root: Path, plan: ReleasePlan, preview_id: str, allow_release_edits:
         target_dir = Path(build_dir)
         common.build_release(plan.platform, root=root, extra_env=extra_env, target_dir=target_dir)
         sources = common.resolve_binary_paths(target_dir, bins, plan.platform)
+        if plan.platform == "windows":
+            expected_subsystems = {"awm-gui.exe": 2, "awm.exe": 3}
+            for source in sources:
+                verify_windows_subsystem(source, expected_subsystems[source.name])
 
         current = read_plan(root, plan.kind, allow_release_edits, plan.day)
         if current.blockers or current.preview_id != plan.preview_id:

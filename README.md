@@ -63,7 +63,14 @@ just release formal --allow-release-edits --execute PREVIEW_ID
 
 默认要求工作树干净。`--allow-release-edits` 仅允许 `Cargo.toml`、`Cargo.lock`、`release.toml` 和 `ChangeLog.md` 的待发布变更，预览和执行需使用相同参数。两个包类型均使用 `MAJOR.MINOR.PATCH` 版本。正式包要求版本高于最新可达标签，而且本地不存在同名版本标签。
 
-执行时从 Git 范围生成变更日志草稿，并在独立的 Cargo 目标目录中运行原生 `cargo build --workspace --release --locked`。新版本会将 `[Unreleased]` 正文与 Git 提交记录一起纳入该版本。已有同版变更日志时保留原文。当前版本标签可达时，临时包在同捆日志的 `[Unreleased]` 中补充该标签之后的提交。构建成功才定稿，临时包把日志写入打包暂存目录，正式包同时更新仓库的 `ChangeLog.md`。正式日志定稿后若打包失败，会留在仓库中供下次重试。安装包包含此次构建的 GUI、CLI 和变更日志，经 Windows PE 头检查或 macOS 磁盘镜像验证后才写入 `output/` 并打印 SHA-256。输出文件系统需支持硬链接，以免并发发布覆盖已有产物。
+正式发布顺序如下。
+
+1. 先提交业务修复，确保发布工具能从 Git 提交记录生成变更日志。
+2. 更新 `Cargo.toml` 的 workspace 版本及 `Cargo.lock`，将它们保留为待发布变更。
+3. 运行正式预览，审核版本、变更日志范围、目标路径及冲突后，使用该预览 ID 执行。核验安装包、包内版本、变更日志及 SHA-256。
+4. 提交发布文件（`Cargo.toml`、`Cargo.lock`、`ChangeLog.md`，以及本次确需更新的发布配置），最后在该提交上创建新的版本标签。
+
+执行时从 Git 范围生成变更日志草稿，并在独立的 Cargo 目标目录中运行原生 `cargo build --workspace --release --locked`。Windows 正式包和临时包均在构建后、变更日志定稿和封装前校验本轮二进制的 PE 子系统，GUI 为 `2`，CLI 为 `3`。新版本会将 `[Unreleased]` 正文与 Git 提交记录一起纳入该版本。已有同版变更日志时保留原文。当前版本标签可达时，临时包在同捆日志的 `[Unreleased]` 中补充该标签之后的提交。构建和相应检查通过后才定稿，临时包把日志写入打包暂存目录，正式包同时更新仓库的 `ChangeLog.md`。正式日志定稿后若打包失败，会留在仓库中供下次重试。安装包包含此次构建的 GUI、CLI 和变更日志，经 Windows PE 头检查或 macOS 磁盘镜像验证后才写入 `output/` 并打印 SHA-256。输出文件系统需支持硬链接，以免并发发布覆盖已有产物。
 
 提交与打标签需另行明确授权。只有明确要求归档到 AnyShare 时，才走单独的 `software-formal-release` 流程。
 

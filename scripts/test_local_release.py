@@ -19,6 +19,19 @@ HEAD = "a" * 40
 PE_HEADER = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0"
 
 
+def pe_binary(subsystem: int, *, pe32_plus: bool) -> bytes:
+    optional = bytearray(240 if pe32_plus else 224)
+    optional[:2] = (0x20B if pe32_plus else 0x10B).to_bytes(2, "little")
+    optional[68:70] = subsystem.to_bytes(2, "little")
+    return PE_HEADER + bytes(16) + len(optional).to_bytes(2, "little") + bytes(2) + optional
+
+
+VALID_BINARIES = {
+    "awm-gui.exe": pe_binary(2, pe32_plus=True),
+    "awm.exe": pe_binary(3, pe32_plus=False),
+}
+
+
 class LocalReleaseTests(unittest.TestCase):
     def setUp(self) -> None:
         stack = contextlib.ExitStack()
@@ -67,12 +80,12 @@ class LocalReleaseTests(unittest.TestCase):
         self.assertEqual(self.changelog.read_bytes(), self.original)
         self.assertFalse((self.root / "output").exists())
         (target_dir / "release").mkdir()
-        for name in ("awm.exe", "awm-gui.exe"):
-            (target_dir / "release" / name).write_bytes(name.encode())
+        for name, binary in VALID_BINARIES.items():
+            (target_dir / "release" / name).write_bytes(binary)
 
     def compile_installer(self, *, staging: Path, out_dir: Path, stamp: str, **kwargs) -> Path:
-        for name in ("awm.exe", "awm-gui.exe"):
-            self.assertEqual((staging / name).read_bytes(), name.encode())
+        for name, binary in VALID_BINARIES.items():
+            self.assertEqual((staging / name).read_bytes(), binary)
         self.assertIn(b"- Update tasks (abcdef)", (staging / "ChangeLog.md").read_bytes())
         self.assertEqual((staging / "README.md").read_text(encoding="utf-8"), "# AWM\n")
         installer = out_dir / f"{stamp}.exe"
@@ -189,6 +202,57 @@ class LocalReleaseTests(unittest.TestCase):
         pack.assert_not_called()
         self.assertEqual(self.changelog.read_bytes(), self.original)
         self.assertFalse((self.root / "output").exists())
+
+    def assert_binary_blocks_release(self, kind: str, name: str, binary: bytes, error: str) -> None:
+        plan = self.plan(kind)
+
+        def build_with_bad_binary(platform: str, *, root: Path, extra_env: dict, target_dir: Path) -> None:
+            self.build(platform, root=root, extra_env=extra_env, target_dir=target_dir)
+            (target_dir / "release" / name).write_bytes(binary)
+
+        with patch.object(common, "build_release", side_effect=build_with_bad_binary), patch.object(
+            release, "seal_changelog"
+        ) as seal, patch.object(windows, "pack_windows") as pack:
+            with self.assertRaisesRegex(common.PackError, error):
+                self.execute(plan)
+        seal.assert_not_called()
+        pack.assert_not_called()
+        self.assertEqual(self.changelog.read_bytes(), self.original)
+        self.assertFalse(plan.output.parent.exists())
+
+    def test_wrong_gui_subsystem_blocks_both_windows_release_kinds(self) -> None:
+        for kind in ("formal", "temporary"):
+            with self.subTest(kind=kind):
+                self.assert_binary_blocks_release(
+                    kind, "awm-gui.exe", pe_binary(3, pe32_plus=True),
+                    r"awm-gui\.exe: expected PE subsystem 2, actual 3",
+                )
+
+    def test_wrong_cli_subsystem_blocks_formal_release(self) -> None:
+        self.assert_binary_blocks_release(
+            "formal", "awm.exe", pe_binary(2, pe32_plus=False),
+            r"awm\.exe: expected PE subsystem 3, actual 2",
+        )
+
+    def test_invalid_pe_headers_block_formal_release(self) -> None:
+        valid = VALID_BINARIES["awm-gui.exe"]
+        cases = {
+            "truncated DOS header": (valid[:63], "invalid DOS header"),
+            "bad DOS signature": (b"ZZ" + valid[2:], "invalid DOS header"),
+            "PE offset inside DOS header": (valid[:60] + bytes(4) + valid[64:], "invalid PE offset"),
+            "PE offset past EOF": (valid[:60] + bytes([255]) * 4 + valid[64:], "invalid PE signature"),
+            "bad PE signature": (valid[:64] + b"ZZ" + valid[66:], "invalid PE signature"),
+            "truncated COFF header": (valid[:87], "truncated COFF header"),
+            "truncated declared optional header": (valid[:-1], "truncated PE optional header"),
+            "undersized optional header": (valid[:84] + bytes([70, 0]) + valid[86:158], "invalid PE optional header"),
+            "bad optional magic": (valid[:88] + bytes(2) + valid[90:], "invalid PE optional header"),
+        }
+        for case, (binary, detail) in cases.items():
+            with self.subTest(case=case):
+                self.assert_binary_blocks_release(
+                    "formal", "awm-gui.exe", binary,
+                    rf"awm-gui\.exe: expected PE subsystem 2, actual unavailable \(.*{detail}",
+                )
 
     def test_existing_output_blocks_before_build(self) -> None:
         plan = self.plan()
