@@ -1,3 +1,5 @@
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
+
 use gpui::{
     px, size, AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions,
 };
