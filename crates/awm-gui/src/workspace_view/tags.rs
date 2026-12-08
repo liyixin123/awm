@@ -18,7 +18,7 @@ use gpui_component::{
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
 };
 
-use super::{dropdown, edit_tags_and_rescan, format_bytes, status_label, WorkspaceView};
+use super::{dropdown, format_bytes, status_label, TaskEdit, WorkspaceView};
 use crate::{
     shell::tag_eq,
     tag_ui::{
@@ -66,52 +66,13 @@ impl WorkspaceView {
         &self.tag_catalog
     }
 
-    pub(crate) fn can_edit_tags(&self) -> bool {
-        self.workspace.is_some() && !self.loading && !self.editing_tags
-    }
-
     pub(crate) fn edit_task_tags(
         &mut self,
         task_id: &str,
         op: TagEditOp,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.can_edit_tags() {
-            return false;
-        }
-        let Some(task) = self
-            .shell
-            .selected()
-            .filter(|task| task.id == task_id)
-            .cloned()
-        else {
-            return false;
-        };
-        let Some(workspace) = self.workspace.clone() else {
-            return false;
-        };
-        self.editing_tags = true;
-        let edit = cx.background_executor().spawn(async move {
-            let (snapshot, error) = edit_tags_and_rescan(workspace, &task, op);
-            (task.id, snapshot, error)
-        });
-        cx.spawn(async move |view, cx| {
-            let (task_id, snapshot, error) = edit.await;
-            let _ = view.update(cx, |view, cx| {
-                view.editing_tags = false;
-                if let Some(snapshot) = snapshot {
-                    view.publish_snapshot(snapshot, cx);
-                }
-                view.detail
-                    .update(cx, |detail, cx| detail.finish_tag_edit(&task_id, error, cx));
-                if std::mem::take(&mut view.refresh_queued) {
-                    view.refresh(false, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        true
+        self.edit_task(task_id, TaskEdit::Tags(op), cx)
     }
 
     pub(super) fn refresh_tag_stats(&mut self, cx: &mut Context<Self>) {

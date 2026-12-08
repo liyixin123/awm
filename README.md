@@ -101,6 +101,16 @@ workspace = '/path/to/agent-workspace'
 
 GUI 读取仓库中的 `tasks/YYYY-MM-DD/<任务名>/`，默认显示当前月。可用 **All Tasks** 查看其他月份。路径查找顺序见 [V1 数据源与路径定位](./docs/v1-design.md#2-数据源与路径定位)。
 
+### 更新任务状态
+
+在桌面端打开任务详情，点击 **Change status**，选择新状态后点击 **Save status**。保存后，桌面端按当前筛选条件刷新列表、详情和统计。
+
+```sh
+awm status set 'trace:2026-10-04/feature' in_progress --json
+```
+
+CLI 也接受任务目录或唯一的任务 ID 片段。可设置的状态包括 `pending`、`in_progress`、`blocked`、`completed`、`archived`。两端都会更新任务 README 的 YAML frontmatter 中的 `status` 和 `updated_at`。只有旧式 Markdown 元数据的任务须先迁移到 YAML frontmatter。
+
 ## 演进路线
 
 ### V1：任务浏览、标签管理与清理计划
@@ -117,7 +127,7 @@ GUI 读取仓库中的 `tasks/YYYY-MM-DD/<任务名>/`，默认显示当前月�
 ### V2：安全写入与日常整理
 
 - 安全清理执行：支持勾选或通过 CLI 清理 `tmp/` 与 `runs/*/scratch/`，默认移入系统废纸篓（`trash`）而非直接 `rm`。
-- 快捷状态更新：在 GUI / CLI 中修改任务状态并回写到 `README.md`。
+- [x] **快捷更新任务状态**。在桌面端和 CLI 中修改状态，写回 `README.md` 的 `status` 和 `updated_at`，并刷新桌面端的列表和统计。
 - Agent 协作快捷操作：一键复制任务路径与“给 Agent 的任务上下文摘要”。
 
 ### V3：深度集成与扩展

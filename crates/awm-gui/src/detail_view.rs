@@ -1,7 +1,8 @@
 use std::{path::PathBuf, sync::Arc};
 
 use awm_core::{
-    task_inventory, task_overview_file, ArtifactFile, CleanupSafety, TaskInventory, TaskSummary,
+    task_inventory, task_overview_file, ArtifactFile, CleanupSafety, TaskInventory, TaskStatus,
+    TaskSummary,
 };
 use gpui::{
     div, prelude::FluentBuilder as _, ClipboardItem, Context, FontWeight, InteractiveElement as _,
@@ -22,6 +23,7 @@ use crate::{
     workspace_view::{chip, format_bytes, status_color, status_label, WorkspaceView},
 };
 
+mod status;
 mod tags;
 
 struct DetailSnapshot {
@@ -75,6 +77,8 @@ pub struct DetailView {
     action_notice: Option<&'static str>,
     load_task: Option<Task<()>>,
     preview_task: Option<Task<()>>,
+    workspace: WeakEntity<WorkspaceView>,
+    status_draft: Option<TaskStatus>,
     tag_editor: tags::TagEditor,
 }
 
@@ -93,12 +97,15 @@ impl DetailView {
             action_notice: None,
             load_task: None,
             preview_task: None,
-            tag_editor: tags::TagEditor::new(workspace, window, cx),
+            workspace,
+            status_draft: None,
+            tag_editor: tags::TagEditor::new(window, cx),
         }
     }
 
     pub fn hide(&mut self, refreshed: bool, cx: &mut Context<Self>) {
         self.tag_editor.close();
+        self.status_draft = None;
         if refreshed {
             self.task = None;
             self.snapshot = None;
@@ -121,6 +128,7 @@ impl DetailView {
             self.tab = DetailTab::Overview;
             self.report = None;
             self.tag_editor.reset();
+            self.status_draft = None;
         }
         let task = task.clone();
         self.task = Some(task.clone());
@@ -241,6 +249,7 @@ impl DetailView {
                         )
                     }),
             )
+            .child(self.status_editor(task, cx))
             .child(self.editable_tags(task, cx))
             .when(!warnings.is_empty(), |header| {
                 let count = warnings.len();

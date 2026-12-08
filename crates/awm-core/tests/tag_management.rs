@@ -1,7 +1,7 @@
 use awm_core::{
-    load_tag_dictionary, scan_workspace, update_task_tags, workspace_stats, DateRange, Month,
-    TagColor, TagEditOp, TagMatchMode, TaskFilter, TaskStatus, TaskSummary, Workspace,
-    WorkspaceOptions,
+    load_tag_dictionary, scan_workspace, update_task_status, update_task_tags, workspace_stats,
+    DateRange, Month, TagColor, TagEditOp, TagMatchMode, TaskFilter, TaskStatus, TaskSummary,
+    Workspace, WorkspaceOptions,
 };
 use serde_json::json;
 use std::fs;
@@ -398,6 +398,8 @@ fn rejects_paths_outside_trace_root() {
     task.trace_dir = outside.parent().unwrap().into();
     let error = update_task_tags(&workspace, &task, TagEditOp::Set(vec![])).unwrap_err();
     assert_eq!(error.code(), "unsafe_path");
+    let error = update_task_status(&workspace, &task, TaskStatus::Blocked).unwrap_err();
+    assert_eq!(error.code(), "unsafe_path");
     task.trace_dir = fixture.repo.join("tasks/../tasks-other/demo");
     let error = update_task_tags(&workspace, &task, TagEditOp::Set(vec![])).unwrap_err();
     assert_eq!(error.code(), "unsafe_path");
@@ -425,6 +427,9 @@ fn refuses_to_edit_symlinked_readme_and_ignores_symlinked_task_json() {
     fs::remove_file(&path).unwrap();
     symlink_file(&outside, &path).unwrap();
     let error = update_task_tags(&workspace, &task, TagEditOp::Set(strings(&["new"]))).unwrap_err();
+    assert_eq!(error.code(), "unsafe_path");
+    assert_eq!(error.path(), Some(path.as_path()));
+    let error = update_task_status(&workspace, &task, TaskStatus::Blocked).unwrap_err();
     assert_eq!(error.code(), "unsafe_path");
     assert_eq!(error.path(), Some(path.as_path()));
     assert_eq!(fs::read_to_string(outside).unwrap(), original);
@@ -494,6 +499,9 @@ fn windows_sharing_violation_leaves_readme_intact() {
         update_task_tags(&workspace, &task, TagEditOp::Set(strings(&["after"]))).unwrap_err();
     assert_eq!(error.code(), "io_error", "{error}");
     assert_eq!(error.path(), Some(path.as_path()));
+    let error = update_task_status(&workspace, &task, TaskStatus::Blocked).unwrap_err();
+    assert_eq!(error.code(), "io_error", "{error}");
+    assert_eq!(error.path(), Some(path.as_path()));
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
     assert_eq!(fs::read_to_string(&record_path).unwrap(), record);
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 2);
@@ -544,4 +552,93 @@ fn windows_replaces_metadata_at_a_long_unicode_path() {
     let result = update_task_tags(&workspace, &task, TagEditOp::Add(strings(&["检查"]))).unwrap();
     assert_eq!(result.written_paths, [path]);
     assert_eq!(scan_one(&workspace).tags, ["检查"]);
+}
+
+#[test]
+fn status_edit_rereads_the_trace_and_preserves_other_metadata() {
+    let fixture = Fixture::new();
+    let original = "---\ntitle: Example\ntags: [review]\nstatus: pending\nupdated_at: 2026-11-30T12:00:00+08:00 # refreshed\n...\n\nBody\n";
+    let path = fixture.trace("demo", original);
+    let workspace = fixture.workspace();
+    let task = scan_one(&workspace);
+    fs::write(&path, original.replace("status: pending", "状态: paused")).unwrap();
+
+    let result = update_task_status(&workspace, &task, TaskStatus::InProgress).unwrap();
+    assert_eq!(result.before, TaskStatus::Unknown("paused".into()));
+    assert_eq!(result.after, TaskStatus::InProgress);
+    assert_eq!(result.written_paths, std::slice::from_ref(&path));
+    let expected = original
+        .replace("status: pending", "status: in_progress")
+        .replace("2026-11-30T12:00:00+08:00", &result.updated_at);
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    let current = scan_one(&workspace);
+    assert_eq!(current.status, TaskStatus::InProgress);
+    assert_eq!(
+        current.updated_at.as_deref(),
+        Some(result.updated_at.as_str())
+    );
+}
+
+#[test]
+fn status_edit_rejects_missing_or_uneditable_metadata() {
+    let fixture = Fixture::new();
+    let path = fixture.trace("demo", &readme(""));
+    let workspace = fixture.workspace();
+    let task = scan_one(&workspace);
+    for input in [
+        "---\nstatus: pending\n",
+        "---\nstatus: pending\n狀態: blocked\n---\n",
+        "---\nstatus: pending\nstatus: blocked\n---\n",
+        "---\nstatus: [pending, completed]\n---\n",
+        "---\nstatus:#note\n---\n",
+        "---\nstatus: pending\nupdated_at:#note\n---\n",
+        "---\nstatus:\n  - pending\n---\n",
+        "---\nstatus: pending\nupdated_at: yesterday\nUPDATED_AT: today\n---\n",
+        "---\nstatus: pending\nupdated_at: {when: now}\n---\n",
+    ] {
+        fs::write(&path, input).unwrap();
+        let error = update_task_status(&workspace, &task, TaskStatus::Completed).unwrap_err();
+        assert_eq!(error.code(), "invalid_metadata", "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), input);
+    }
+    fs::remove_file(&path).unwrap();
+    let error = update_task_status(&workspace, &task, TaskStatus::Completed).unwrap_err();
+    assert_eq!(error.code(), "missing_readme", "{error}");
+    assert!(!path.exists());
+}
+
+#[test]
+fn concurrent_tag_and_status_updates_preserve_both_fields() {
+    use std::{sync::Barrier, thread, time::Duration};
+
+    let fixture = Fixture::new();
+    fixture.trace("demo", &readme("tags: [original]\n"));
+    let workspace = fixture.workspace();
+    let task = scan_one(&workspace);
+    let start = Barrier::new(2);
+    let attempt = |edit: &dyn Fn() -> Result<(), awm_core::MetadataEditError>| {
+        start.wait();
+        for retry in 0..20 {
+            match edit() {
+                Ok(()) => return,
+                Err(error) if error.code() == "concurrent_modification" && retry < 19 => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            attempt(&|| update_task_status(&workspace, &task, TaskStatus::Blocked).map(|_| ()));
+        });
+        scope.spawn(|| {
+            attempt(&|| {
+                update_task_tags(&workspace, &task, TagEditOp::Add(strings(&["new"]))).map(|_| ())
+            });
+        });
+    });
+    let updated = scan_one(&workspace);
+    assert_eq!(updated.status, TaskStatus::Blocked);
+    assert_eq!(updated.tags, ["original", "new"]);
 }

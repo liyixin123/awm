@@ -1,9 +1,9 @@
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use awm_core::{
-    scan_workspace, task_cleanup_plan, update_task_tags, workspace_stats, CleanupOptions, Month,
-    ScanResult, TagEditError, TagEditOp, TagGroupStats, TaskFilter, TaskStatus, TaskSummary,
-    Workspace, WorkspaceError, WorkspaceOptions,
+    scan_workspace, task_cleanup_plan, update_task_status, update_task_tags, workspace_stats,
+    CleanupOptions, MetadataEditError, Month, ScanResult, TagEditOp, TagGroupStats, TaskFilter,
+    TaskStatus, TaskSummary, Workspace, WorkspaceError, WorkspaceOptions,
 };
 use chrono::{Local, NaiveDate};
 use gpui::{
@@ -44,12 +44,24 @@ struct WorkspaceSnapshot {
     tag_catalog: Vec<TagGroupStats>,
 }
 
+enum TaskEdit {
+    Tags(TagEditOp),
+    Status(TaskStatus),
+}
+
+enum StatusEditNotice {
+    Saving(String),
+    Saved(String),
+    Failed(String),
+}
+
 pub struct WorkspaceView {
     shell: Shell,
     date_menu: DateFilterMenu,
     detail: Entity<DetailView>,
     tags: tags::TagPanels,
-    editing_tags: bool,
+    editing_task: bool,
+    status_edit_notice: Option<StatusEditNotice>,
     tag_catalog: Vec<TagGroupStats>,
     workspace: Option<Arc<Workspace>>,
     load_error: Option<String>,
@@ -98,7 +110,8 @@ impl WorkspaceView {
             date_menu: DateFilterMenu::new(current_month),
             detail: cx.new(|cx| DetailView::new(workspace_view, window, cx)),
             tags: tags::TagPanels::new(window, cx),
-            editing_tags: false,
+            editing_task: false,
+            status_edit_notice: None,
             tag_catalog: Vec::new(),
             workspace: None,
             load_error: None,
@@ -118,7 +131,7 @@ impl WorkspaceView {
     fn refresh(&mut self, manual: bool, cx: &mut Context<Self>) {
         self.manual_refresh |= manual;
         cx.notify();
-        if self.loading || self.editing_tags {
+        if self.loading || self.editing_task {
             self.refresh_queued = true;
             return;
         }
@@ -146,6 +159,77 @@ impl WorkspaceView {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn can_edit_task(&self) -> bool {
+        self.workspace.is_some() && !self.loading && !self.editing_task
+    }
+
+    pub(crate) fn edit_task_status(
+        &mut self,
+        task_id: &str,
+        status: TaskStatus,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.edit_task(task_id, TaskEdit::Status(status), cx)
+    }
+
+    fn edit_task(&mut self, task_id: &str, edit: TaskEdit, cx: &mut Context<Self>) -> bool {
+        if !self.can_edit_task() {
+            return false;
+        }
+        let Some(task) = self
+            .shell
+            .selected()
+            .filter(|task| task.id == task_id)
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(workspace) = self.workspace.clone() else {
+            return false;
+        };
+        let status_edit = matches!(edit, TaskEdit::Status(_));
+        if status_edit {
+            self.status_edit_notice = Some(StatusEditNotice::Saving(task.id.clone()));
+        }
+        self.editing_task = true;
+        cx.notify();
+
+        let operation = cx.background_executor().spawn(async move {
+            let (snapshot, error) = edit_task_and_rescan(workspace, &task, edit);
+            (task.id, snapshot, error)
+        });
+        cx.spawn(async move |view, cx| {
+            let (task_id, snapshot, error) = operation.await;
+            let _ = view.update(cx, |view, cx| {
+                view.editing_task = false;
+                if let Some(snapshot) = snapshot {
+                    view.publish_snapshot(snapshot, cx);
+                }
+                if status_edit {
+                    let saved = error.is_none();
+                    view.status_edit_notice = Some(match error {
+                        Some(error) => StatusEditNotice::Failed(format!(
+                            "Could not update status for {task_id}. {error}"
+                        )),
+                        None => StatusEditNotice::Saved(task_id.clone()),
+                    });
+                    view.detail.update(cx, |detail, cx| {
+                        detail.finish_status_edit(&task_id, saved, cx);
+                    });
+                } else {
+                    view.detail
+                        .update(cx, |detail, cx| detail.finish_tag_edit(&task_id, error, cx));
+                }
+                if std::mem::take(&mut view.refresh_queued) {
+                    view.refresh(false, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        true
     }
 
     fn publish_snapshot(&mut self, snapshot: WorkspaceSnapshot, cx: &mut Context<Self>) {
@@ -604,6 +688,30 @@ impl WorkspaceView {
         }
     }
 
+    fn status_edit_notice(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let (message, color) = match self.status_edit_notice.as_ref()? {
+            StatusEditNotice::Saving(task) => (format!("Saving status for {task}…"), theme.info),
+            StatusEditNotice::Saved(task) => (format!("Updated status for {task}"), theme.success),
+            StatusEditNotice::Failed(message) => (message.clone(), theme.danger),
+        };
+        Some(
+            div()
+                .id("task-status-save-notice")
+                .accessibility_id("task-status-save-notice")
+                .role(Role::Status)
+                .aria_label(message.clone())
+                .px_4()
+                .py_2()
+                .bg(color.opacity(0.15))
+                .text_sm()
+                .text_ellipsis()
+                .child(message.clone())
+                .tooltip(move |window, cx| Tooltip::new(message.clone()).build(window, cx))
+                .into_any_element(),
+        )
+    }
+
     fn status_notice(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let warnings = self.shell.warnings();
         let (message, tooltip) = if let Some(error) = &self.load_error {
@@ -656,6 +764,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|view, _: &RefreshWorkspace, _, cx| view.refresh(true, cx)))
             .child(self.toolbar(cx))
             .children(self.status_notice(cx))
+            .children(self.status_edit_notice(cx))
             .child(
                 div().flex_1().min_h_0().w_full().overflow_hidden().child(
                     h_resizable("workspace-split")
@@ -681,17 +790,22 @@ fn load_workspace(options: &WorkspaceOptions) -> Result<WorkspaceSnapshot, Works
     Ok(scan_snapshot(Arc::new(workspace)))
 }
 
-fn edit_tags_and_rescan(
+fn edit_task_and_rescan(
     workspace: Arc<Workspace>,
     task: &TaskSummary,
-    op: TagEditOp,
+    edit: TaskEdit,
 ) -> (Option<WorkspaceSnapshot>, Option<String>) {
-    let error = update_task_tags(&workspace, task, op).err();
-    let snapshot = error.is_none().then(|| scan_snapshot(workspace));
-    (snapshot, error.as_ref().map(tag_edit_message))
+    let result = match edit {
+        TaskEdit::Tags(op) => update_task_tags(&workspace, task, op).map(|_| ()),
+        TaskEdit::Status(status) => update_task_status(&workspace, task, status).map(|_| ()),
+    };
+    match result {
+        Ok(()) => (Some(scan_snapshot(workspace)), None),
+        Err(error) => (None, Some(metadata_edit_message(&error))),
+    }
 }
 
-fn tag_edit_message(error: &TagEditError) -> String {
+fn metadata_edit_message(error: &MetadataEditError) -> String {
     match error.code() {
         "missing_frontmatter" => "请先将 README.md 迁移为 YAML Frontmatter。".into(),
         _ => error.to_string(),
@@ -724,7 +838,7 @@ fn scan_snapshot(workspace: Arc<Workspace>) -> WorkspaceSnapshot {
     }
 }
 
-fn dropdown(id: &'static str, label: impl Into<gpui::SharedString>) -> Button {
+pub(crate) fn dropdown(id: &'static str, label: impl Into<gpui::SharedString>) -> Button {
     Button::new(id)
         .small()
         .label(label)

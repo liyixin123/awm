@@ -1,4 +1,4 @@
-//! Anchored metadata I/O. A directory stays open throughout a tag edit.
+//! Anchored metadata I/O. A directory stays open throughout a metadata edit.
 use std::fs::{File, Metadata, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -168,6 +168,7 @@ impl Directory {
         const DELETE: u32 = 0x0001_0000;
         const GENERIC_WRITE: u32 = 0x4000_0000;
         const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        // Keep the existing lock name so older AWM instances also honor it.
         Ok(OpenOptions::new()
             .write(true)
             .access_mode(DELETE | GENERIC_WRITE)
