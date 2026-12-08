@@ -397,7 +397,7 @@ fn tag_filter_counts_use_the_non_tag_baseline_and_stats_use_visible_tasks() {
 
 #[test]
 fn editing_rescans_selection_catalog_and_filtered_stats_without_a_dictionary() {
-    use super::edit_tags_and_rescan;
+    use super::{edit_task_and_rescan, TaskEdit};
     use awm_core::{workspace_stats, TagEditOp};
 
     let fixture = tempfile::tempdir().unwrap();
@@ -420,10 +420,10 @@ fn editing_rescans_selection_catalog_and_filtered_stats_without_a_dictionary() {
     shell.replace_scan(snapshot.scan, snapshot.reclaimable_by_task);
     shell.add_tag("review");
     shell.select("trace:2026-11-23/modern");
-    let (updated, error) = edit_tags_and_rescan(
+    let (updated, error) = edit_task_and_rescan(
         snapshot.workspace,
         shell.selected().unwrap(),
-        TagEditOp::Add(vec!["新标签".into()]),
+        TaskEdit::Tags(TagEditOp::Add(vec!["新标签".into()])),
     );
     assert_eq!(error, None);
     let updated = updated.unwrap();
@@ -443,10 +443,10 @@ fn editing_rescans_selection_catalog_and_filtered_stats_without_a_dictionary() {
         .unwrap()
         .ends_with("# Modern task\n"));
 
-    let (updated, error) = edit_tags_and_rescan(
+    let (updated, error) = edit_task_and_rescan(
         updated.workspace,
         selected,
-        TagEditOp::Remove(vec!["review".into()]),
+        TaskEdit::Tags(TagEditOp::Remove(vec!["review".into()])),
     );
     assert_eq!(error, None);
     let updated = updated.unwrap();
@@ -459,12 +459,69 @@ fn editing_rescans_selection_catalog_and_filtered_stats_without_a_dictionary() {
 
     shell.select("trace:2026-11-23/legacy");
     let original = fs::read(root.join(legacy)).unwrap();
-    let (updated, error) = edit_tags_and_rescan(
+    let (updated, error) = edit_task_and_rescan(
         updated.workspace,
         shell.selected().unwrap(),
-        TagEditOp::Add(vec!["Review".into()]),
+        TaskEdit::Tags(TagEditOp::Add(vec!["Review".into()])),
     );
     assert!(updated.is_none());
     assert!(error.unwrap().contains("YAML Frontmatter"));
     assert_eq!(fs::read(root.join(legacy)).unwrap(), original);
+}
+
+#[test]
+fn saving_status_refreshes_selection_filtered_stats_and_reclaimable_bytes() {
+    use super::{edit_task_and_rescan, TaskEdit};
+    use awm_core::{workspace_stats, TaskStatus};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let options = workspace_options(fixture.path());
+    let root = options.workspace.as_deref().unwrap();
+    let trace = root.join("tasks/2026-11-23/review");
+    write_file(
+        &trace,
+        "README.md",
+        "---\ndate: 2026-11-23\nstatus: pending\ntags: [Review]\n---\n# Review draft\n",
+    );
+    write_file(&trace, "tmp/draft.txt", "draft");
+    let snapshot = load_workspace(&options).unwrap();
+    let mut shell = Shell::new("2026-11".parse().unwrap());
+    shell.replace_scan(snapshot.scan, snapshot.reclaimable_by_task);
+    shell.add_tag("review");
+    shell.update_filter(|filter| filter.query = Some("draft".into()));
+    shell.select("trace:2026-11-23/review");
+    assert_eq!(shell.reclaimable_bytes(), 0);
+
+    let (updated, error) = edit_task_and_rescan(
+        snapshot.workspace,
+        shell.selected().unwrap(),
+        TaskEdit::Status(TaskStatus::Completed),
+    );
+    assert_eq!(error, None);
+    let updated = updated.unwrap();
+    shell.replace_scan(updated.scan, updated.reclaimable_by_task);
+    let selected = shell.selected().unwrap();
+    assert_eq!(selected.status, TaskStatus::Completed);
+    assert!(selected.updated_at.is_some());
+    assert_eq!(shell.filter().query.as_deref(), Some("draft"));
+    assert_eq!(shell.filter().tags, ["review"]);
+    assert_eq!(shell.reclaimable_bytes(), 5);
+    let stats = workspace_stats(&updated.workspace, shell.visible_tasks()).stats;
+    assert_eq!(stats.by_tag[0].by_status.completed, 1);
+    assert_eq!(stats.by_tag[0].by_status.pending, 0);
+
+    shell.update_filter(|filter| filter.statuses = vec![TaskStatus::Completed]);
+    let (updated, error) = edit_task_and_rescan(
+        updated.workspace,
+        shell.selected().unwrap(),
+        TaskEdit::Status(TaskStatus::Blocked),
+    );
+    assert_eq!(error, None);
+    let updated = updated.unwrap();
+    shell.replace_scan(updated.scan, updated.reclaimable_by_task);
+    assert_eq!(shell.filter().statuses, [TaskStatus::Completed]);
+    assert_eq!(shell.task_count(), 0);
+    assert!(shell.selected().is_none());
+    assert_eq!(shell.reclaimable_bytes(), 0);
+    assert!(trace.join("tmp/draft.txt").is_file());
 }

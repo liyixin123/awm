@@ -1,6 +1,6 @@
 use crate::detail::README;
 use crate::files::{directory_usage, visible_directories};
-use crate::frontmatter::{self, Frontmatter};
+use crate::frontmatter::{self, is_status_key, unquote_yaml_scalar, Frontmatter};
 use crate::inventory::{FINAL_DIRS, RAW_DIRS};
 use crate::scratch::{reclaimable_bytes, reclaimable_name, task_scratch_roots};
 use crate::timestamp::normalize_timestamp;
@@ -232,7 +232,7 @@ fn apply_metadata_entry(
                 task.updated_at = Some(updated_at);
             }
         }
-        "状态" | "狀態" | "status" | "task status" | "task_status" => {
+        key if is_status_key(key) => {
             *status_found = true;
             task.status = TaskStatus::parse(value);
             if value.is_empty() {
@@ -250,70 +250,6 @@ fn apply_metadata_entry(
 
 fn is_updated_alias(key: &str) -> bool {
     matches!(key, "更新时间" | "更新時間" | "updated" | "updated at")
-}
-
-fn unquote_yaml_scalar(raw: &str) -> String {
-    let value = raw.trim();
-    if let Some(rest) = value.strip_prefix('"') {
-        let mut out = String::with_capacity(rest.len());
-        let mut chars = rest.char_indices();
-        while let Some((_, ch)) = chars.next() {
-            if ch == '\\' {
-                match chars.next() {
-                    Some((_, '"')) => out.push('"'),
-                    Some((_, '\\')) => out.push('\\'),
-                    Some((_, 'n')) => out.push('\n'),
-                    Some((_, 't')) => out.push('\t'),
-                    Some((_, other)) => {
-                        out.push('\\');
-                        out.push(other);
-                    }
-                    None => out.push('\\'),
-                }
-            } else if ch == '"' {
-                let trailing = chars.as_str().trim();
-                if trailing.is_empty() || trailing.starts_with('#') {
-                    return out.trim().to_owned();
-                }
-                break;
-            } else {
-                out.push(ch);
-            }
-        }
-    }
-    if let Some(rest) = value.strip_prefix('\'') {
-        let mut out = String::with_capacity(rest.len());
-        let mut chars = rest.char_indices().peekable();
-        while let Some((_, ch)) = chars.next() {
-            if ch == '\'' {
-                if matches!(chars.peek(), Some((_, '\''))) {
-                    chars.next();
-                    out.push('\'');
-                } else {
-                    let trailing = chars
-                        .peek()
-                        .map(|(idx, _)| rest[*idx..].trim())
-                        .unwrap_or("");
-                    if trailing.is_empty() || trailing.starts_with('#') {
-                        return out.trim().to_owned();
-                    }
-                    break;
-                }
-            } else {
-                out.push(ch);
-            }
-        }
-    }
-    let mut end = value.len();
-    let mut prev_space = false;
-    for (idx, ch) in value.char_indices() {
-        if ch == '#' && prev_space {
-            end = idx;
-            break;
-        }
-        prev_space = ch.is_whitespace();
-    }
-    value[..end].trim().to_owned()
 }
 
 fn markdown_lines(contents: &str) -> impl Iterator<Item = &str> {

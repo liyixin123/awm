@@ -18,9 +18,11 @@ mod files;
 mod filter;
 mod frontmatter;
 mod inventory;
+mod metadata_edit;
 mod month;
 mod scan;
 mod scratch;
+mod status_edit;
 mod tag_edit;
 mod tags;
 mod task;
@@ -34,9 +36,11 @@ pub use date_range::DateRange;
 pub use detail::{resolve_task, task_context, task_overview_file, TaskContext, TaskResolveError};
 pub use filter::{TagMatchMode, TaskFilter};
 pub use inventory::{task_inventory, ArtifactFile, TaskInventory};
+pub use metadata_edit::{MetadataEditError, MetadataEditError as TagEditError};
 pub use month::{InvalidMonth, Month};
 pub use scan::scan_workspace;
-pub use tag_edit::{update_task_tags, TagEditError, TagEditOp, TagEditResult};
+pub use status_edit::{update_task_status, StatusEditResult};
+pub use tag_edit::{update_task_tags, TagEditOp, TagEditResult};
 pub use tags::{
     load_tag_dictionary, TagColor, TagDefinition, TagDictionary, TagDictionaryLoad, TagGroup,
 };

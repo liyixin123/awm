@@ -110,7 +110,7 @@ impl DetailView {
         let dictionary = view
             .and_then(WorkspaceView::tag_workspace)
             .and_then(|workspace| workspace.tag_dictionary.as_ref());
-        let can_edit = view.is_some_and(WorkspaceView::can_edit_tags);
+        let can_edit = view.is_some_and(WorkspaceView::can_edit_task);
         v_flex()
             .gap_1()
             .child(
@@ -202,7 +202,7 @@ impl DetailView {
                         .tag_editor
                         .workspace
                         .upgrade()
-                        .is_some_and(|workspace| workspace.read(cx).can_edit_tags());
+                        .is_some_and(|workspace| workspace.read(cx).can_edit_task());
                     detail.tag_editor.open = *open && can_edit;
                     if detail.tag_editor.open {
                         input.update(cx, |input, cx| input.set_value("", window, cx));

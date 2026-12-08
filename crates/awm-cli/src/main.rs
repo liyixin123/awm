@@ -1,6 +1,7 @@
 mod cleanup;
 mod show;
 mod stats;
+mod status;
 mod tag;
 
 use awm_core::{
@@ -37,6 +38,8 @@ enum Command {
     Tags(stats::StatsArgs),
     /// Update the tags on a Task
     Tag(tag::TagArgs),
+    /// Update the status of a Task
+    Status(status::StatusArgs),
     /// List reclaimable scratch files in a read-only plan
     CleanupPlan(cleanup::CleanupArgs),
 }
@@ -168,6 +171,7 @@ fn main() -> ExitCode {
         Command::Stats(args) => stats::run(&workspace, cli.json, args),
         Command::Tags(args) => stats::run_tags(&workspace, cli.json, args),
         Command::Tag(args) => tag::run(&workspace, cli.json, args),
+        Command::Status(args) => status::run(&workspace, cli.json, args),
         Command::CleanupPlan(args) => cleanup::run(&workspace, cli.json, args),
     }
 }
