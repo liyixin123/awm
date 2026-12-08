@@ -152,3 +152,28 @@ fn returns_structured_errors_without_writing() {
         "# Legacy\n- **Status**: done\n",
     );
 }
+
+#[test]
+fn missing_status_arguments_use_the_json_error_envelope() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    write_readme(root, TRACE, README);
+    for (args, missing) in [
+        (&["status", "set", "--json"][..], "<target>"),
+        (&["status", "set", TASK_ID, "--json"][..], "<status>"),
+    ] {
+        let output = run(root, args);
+        assert!(!output.status.success(), "{output:?}");
+        let envelope = json(&output);
+        assert!(envelope["data"].is_null());
+        assert_eq!(envelope["error"]["code"], "missing_argument");
+        assert!(envelope["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(missing));
+    }
+    assert_eq!(
+        fs::read_to_string(root.join(TRACE).join("README.md")).unwrap(),
+        README
+    );
+}

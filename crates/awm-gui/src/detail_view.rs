@@ -97,9 +97,9 @@ impl DetailView {
             action_notice: None,
             load_task: None,
             preview_task: None,
-            workspace: workspace.clone(),
+            workspace,
             status_draft: None,
-            tag_editor: tags::TagEditor::new(workspace, window, cx),
+            tag_editor: tags::TagEditor::new(window, cx),
         }
     }
 

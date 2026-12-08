@@ -590,6 +590,8 @@ fn status_edit_rejects_missing_or_uneditable_metadata() {
         "---\nstatus: pending\n狀態: blocked\n---\n",
         "---\nstatus: pending\nstatus: blocked\n---\n",
         "---\nstatus: [pending, completed]\n---\n",
+        "---\nstatus:#note\n---\n",
+        "---\nstatus: pending\nupdated_at:#note\n---\n",
         "---\nstatus:\n  - pending\n---\n",
         "---\nstatus: pending\nupdated_at: yesterday\nUPDATED_AT: today\n---\n",
         "---\nstatus: pending\nupdated_at: {when: now}\n---\n",

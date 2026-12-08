@@ -15,31 +15,49 @@ pub(super) struct StatusArgs {
 #[derive(Subcommand)]
 enum StatusAction {
     /// Set a Task to pending, in_progress, blocked, completed, or archived
+    #[command(override_usage = "awm status set [OPTIONS] <TARGET> <STATUS>")]
     Set {
         /// Task ID, local directory, or unique ID fragment
-        target: String,
+        target: Option<String>,
         /// Task Status or a recognized status alias
-        status: String,
+        status: Option<String>,
     },
 }
 
 pub(super) fn run(workspace: &Workspace, json: bool, args: StatusArgs) -> ExitCode {
     let StatusAction::Set { target, status } = args.action;
+    let (Some(target_arg), Some(status_arg)) = (target.as_deref(), status.as_deref()) else {
+        let missing = if target.is_some() {
+            "<status>"
+        } else {
+            "<target> and <status>"
+        };
+        return command_error(
+            workspace,
+            json,
+            &workspace.warnings,
+            &WorkspaceError {
+                code: "missing_argument",
+                message: format!("awm status set requires {missing}"),
+                path: None,
+            },
+        );
+    };
     let scan = scan_workspace(workspace);
     let mut warnings = workspace.warnings.clone();
     warnings.extend(scan.warnings);
-    let task = match resolve_task(&scan.tasks, &target) {
+    let task = match resolve_task(&scan.tasks, target_arg) {
         Ok(task) => task,
         Err(error) => {
             return command_error(
                 workspace,
                 json,
                 &warnings,
-                &task_resolve_error(&target, error),
+                &task_resolve_error(target_arg, error),
             );
         }
     };
-    let result = match update_task_status(workspace, task, TaskStatus::parse(&status)) {
+    let result = match update_task_status(workspace, task, TaskStatus::parse(status_arg)) {
         Ok(result) => result,
         Err(error) => {
             let error = WorkspaceError {

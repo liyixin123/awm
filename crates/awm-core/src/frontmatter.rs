@@ -246,7 +246,10 @@ impl Header<'_> {
             }
             if key == "tags" {
                 field.tag_values().map_err(str::to_owned)?;
-            } else if !field.continuation.is_empty() || scalar(field.raw.trim()).is_err() {
+            } else if (!field.raw.is_empty() && !field.raw.starts_with([' ', '\t']))
+                || !field.continuation.is_empty()
+                || scalar(field.raw.trim()).is_err()
+            {
                 return Err(format!("unsupported {key} in YAML frontmatter"));
             }
             let comment = comment_suffix(field.raw);

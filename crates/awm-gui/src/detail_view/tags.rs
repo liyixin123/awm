@@ -21,7 +21,6 @@ use crate::{
 };
 
 pub(super) struct TagEditor {
-    workspace: WeakEntity<WorkspaceView>,
     input: Entity<InputState>,
     open: bool,
     error: Option<String>,
@@ -29,11 +28,7 @@ pub(super) struct TagEditor {
 }
 
 impl TagEditor {
-    pub(super) fn new(
-        workspace: WeakEntity<WorkspaceView>,
-        window: &mut Window,
-        cx: &mut Context<DetailView>,
-    ) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<DetailView>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索或输入标签"));
         let input_events = cx.subscribe(&input, |detail, input, event, cx| match event {
             InputEvent::Change => cx.notify(),
@@ -44,7 +39,6 @@ impl TagEditor {
             _ => {}
         });
         Self {
-            workspace,
             input,
             open: false,
             error: None,
@@ -67,7 +61,7 @@ impl DetailView {
         let Some(task) = self.task.as_ref() else {
             return;
         };
-        let Some(workspace) = self.tag_editor.workspace.upgrade() else {
+        let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
         if let Some(candidate) = entered_tag(value, &task.tags, workspace.read(cx).tag_catalog()) {
@@ -79,7 +73,7 @@ impl DetailView {
         let Some(task) = &self.task else {
             return;
         };
-        let started = self.tag_editor.workspace.update(cx, |workspace, cx| {
+        let started = self.workspace.update(cx, |workspace, cx| {
             workspace.edit_task_tags(&task.id, op, cx)
         });
         if started.is_ok_and(|started| started) {
@@ -105,7 +99,7 @@ impl DetailView {
         task: &TaskSummary,
         cx: &Context<Self>,
     ) -> impl gpui::IntoElement {
-        let workspace = self.tag_editor.workspace.upgrade();
+        let workspace = self.workspace.upgrade();
         let view = workspace.as_ref().map(|workspace| workspace.read(cx));
         let dictionary = view
             .and_then(WorkspaceView::tag_workspace)
@@ -199,7 +193,6 @@ impl DetailView {
             .on_open_change(move |open, window, cx| {
                 let _ = open_detail.update(cx, |detail, cx| {
                     let can_edit = detail
-                        .tag_editor
                         .workspace
                         .upgrade()
                         .is_some_and(|workspace| workspace.read(cx).can_edit_task());
@@ -222,7 +215,7 @@ impl DetailView {
         let Some(task) = &self.task else {
             return div().into_any_element();
         };
-        let workspace = self.tag_editor.workspace.upgrade();
+        let workspace = self.workspace.upgrade();
         let catalog = workspace
             .as_ref()
             .map_or(&[][..], |workspace| workspace.read(cx).tag_catalog());
