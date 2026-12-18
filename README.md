@@ -85,6 +85,8 @@ just release formal --allow-release-edits --execute PREVIEW_ID
 
 常用参数：`just pack --zip`（同时生成便携 `.zip`）、`just pack --skip-build`（直接打包已有 `target/release` 产物）、`just pack --no-installer`（跳过 `.exe` / `.dmg`，macOS 下直接导出 `output/AWM.app`）。
 
+正式发版与分发步骤见 [docs/release.md](./docs/release.md)。
+
 ### 配置 GUI 的工作区
 
 首次打开桌面端若显示 **Workspace unavailable**，点击列表中的 **Configure Workspace…**（或工具栏右侧的设置按钮）打开 **Workspace Settings** 对话框：

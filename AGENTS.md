@@ -15,3 +15,7 @@ Single-context layout (`GLOSSARY.md` and `docs/adr/` at repo root). See `docs/ag
 ## WSL build & verification
 
 On WSL2, always build and verify with Windows native Cargo/Just outside the sandbox via `cmd.exe /c "cd /d E:\Repo\rust_project\awm && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked && cargo test --workspace --locked" < /dev/null` (running `cmd.exe` inside a restricted sandbox fails with WSL `vsock` errors; never compile or verify with Linux `cargo`).
+
+## Release & distribution
+
+The formal release procedure and the AnyShare distribution obligation live in `docs/release.md`. Every formal release must also update the shared AnyShare directory (`AnyShare://李怡鑫/软件部/to All/awm`), keeping only the latest `.exe` installer there; the CLI cannot delete files, so older installers are removed manually.
