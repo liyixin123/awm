@@ -49,10 +49,18 @@ enum TaskEdit {
     Status(TaskStatus),
 }
 
+/// The status transition a status-edit notice describes.
+#[derive(Clone)]
+struct StatusTransition {
+    task_id: String,
+    from: TaskStatus,
+    to: TaskStatus,
+}
+
 enum StatusEditNotice {
-    Saving(String),
-    Saved(String),
-    Failed(String),
+    Saving(StatusTransition),
+    Saved(StatusTransition),
+    Failed(StatusTransition, String),
 }
 
 /// How long the banner for a successful status edit stays visible before it
@@ -242,9 +250,16 @@ impl WorkspaceView {
         let Some(workspace) = self.workspace.clone() else {
             return false;
         };
-        let status_edit = matches!(edit, TaskEdit::Status(_));
-        if status_edit {
-            self.show_status_notice(StatusEditNotice::Saving(task.id.clone()), cx);
+        let status_transition = match &edit {
+            TaskEdit::Status(to) => Some(StatusTransition {
+                task_id: task.id.clone(),
+                from: task.status.clone(),
+                to: to.clone(),
+            }),
+            TaskEdit::Tags(_) => None,
+        };
+        if let Some(transition) = &status_transition {
+            self.show_status_notice(StatusEditNotice::Saving(transition.clone()), cx);
         }
         self.editing_task = true;
         cx.notify();
@@ -260,14 +275,12 @@ impl WorkspaceView {
                 if let Some(snapshot) = snapshot {
                     view.publish_snapshot(snapshot, cx);
                 }
-                if status_edit {
+                if let Some(transition) = status_transition {
                     let saved = error.is_none();
                     view.show_status_notice(
                         match error {
-                            Some(error) => StatusEditNotice::Failed(format!(
-                                "Could not update status for {task_id}. {error}"
-                            )),
-                            None => StatusEditNotice::Saved(task_id.clone()),
+                            Some(error) => StatusEditNotice::Failed(transition, error),
+                            None => StatusEditNotice::Saved(transition),
                         },
                         cx,
                     );
@@ -776,13 +789,33 @@ impl WorkspaceView {
     fn status_edit_notice(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
         let (message, color, dismissible) = match self.status_edit_notice.notice.as_ref()? {
-            StatusEditNotice::Saving(task) => {
-                (format!("Saving status for {task}…"), theme.info, false)
-            }
-            StatusEditNotice::Saved(task) => {
-                (format!("Updated status for {task}"), theme.success, false)
-            }
-            StatusEditNotice::Failed(message) => (message.clone(), theme.danger, true),
+            StatusEditNotice::Saving(edit) => (
+                format!(
+                    "Saving status for {}: {}…",
+                    edit.task_id,
+                    status_transition_label(&edit.from, &edit.to)
+                ),
+                theme.info,
+                false,
+            ),
+            StatusEditNotice::Saved(edit) => (
+                format!(
+                    "Updated status for {}: {}",
+                    edit.task_id,
+                    status_transition_label(&edit.from, &edit.to)
+                ),
+                theme.success,
+                false,
+            ),
+            StatusEditNotice::Failed(edit, error) => (
+                format!(
+                    "Could not update status for {}: {}. {error}",
+                    edit.task_id,
+                    status_transition_label(&edit.from, &edit.to)
+                ),
+                theme.danger,
+                true,
+            ),
         };
         Some(
             h_flex()
@@ -960,6 +993,11 @@ pub(crate) fn status_label(status: &TaskStatus) -> &'static str {
         TaskStatus::Archived => "Archived",
         TaskStatus::Unknown(_) => "Unknown",
     }
+}
+
+/// Label describing a status transition, e.g. "Pending → Completed".
+fn status_transition_label(from: &TaskStatus, to: &TaskStatus) -> String {
+    format!("{} → {}", status_label(from), status_label(to))
 }
 
 pub(crate) fn status_color(status: &TaskStatus, cx: &App) -> Hsla {

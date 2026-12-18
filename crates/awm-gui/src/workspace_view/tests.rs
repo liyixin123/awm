@@ -257,6 +257,16 @@ fn write_file(root: &Path, relative: &str, contents: &str) {
     fs::write(path, contents).unwrap();
 }
 
+fn status_notice_fixture() -> super::StatusTransition {
+    use awm_core::TaskStatus;
+
+    super::StatusTransition {
+        task_id: "trace:2026-11-02/rework".into(),
+        from: TaskStatus::Pending,
+        to: TaskStatus::Completed,
+    }
+}
+
 #[test]
 fn saved_status_notices_auto_dismiss_only_via_their_own_timer() {
     use super::{StatusEditNotice, StatusEditNoticeState};
@@ -264,13 +274,13 @@ fn saved_status_notices_auto_dismiss_only_via_their_own_timer() {
     let mut state = StatusEditNoticeState::new();
 
     // Saving stays visible for the whole edit; no timer may clear it.
-    let saving = state.show(StatusEditNotice::Saving("trace:2026-11-02/rework".into()));
+    let saving = state.show(StatusEditNotice::Saving(status_notice_fixture()));
     assert!(!state.saves_automatically());
     assert!(!state.auto_dismiss(saving));
     assert!(state.notice.is_some());
 
     // Saved auto-dismisses exactly once its own generation fires.
-    let saved = state.show(StatusEditNotice::Saved("trace:2026-11-02/rework".into()));
+    let saved = state.show(StatusEditNotice::Saved(status_notice_fixture()));
     assert!(state.saves_automatically());
     assert!(state.auto_dismiss(saved));
     assert!(state.notice.is_none());
@@ -278,21 +288,27 @@ fn saved_status_notices_auto_dismiss_only_via_their_own_timer() {
 
 #[test]
 fn a_stale_status_notice_timer_never_clears_a_newer_notice() {
-    use super::{StatusEditNotice, StatusEditNoticeState};
+    use super::{StatusEditNotice, StatusEditNoticeState, StatusTransition};
+    use awm_core::TaskStatus;
 
     let mut state = StatusEditNoticeState::new();
 
     // A new edit replaces the Saved notice before its timer fires; the stale
     // timer must not clear the replacement.
-    let saved = state.show(StatusEditNotice::Saved("trace:2026-11-02/rework".into()));
-    state.show(StatusEditNotice::Saving("trace:2026-11-03/next".into()));
+    let saved = state.show(StatusEditNotice::Saved(status_notice_fixture()));
+    let next = StatusTransition {
+        task_id: "trace:2026-11-03/next".into(),
+        from: TaskStatus::InProgress,
+        to: TaskStatus::Blocked,
+    };
+    state.show(StatusEditNotice::Saving(next.clone()));
     assert!(!state.auto_dismiss(saved));
     assert!(
-        matches!(&state.notice, Some(StatusEditNotice::Saving(task)) if task == "trace:2026-11-03/next")
+        matches!(&state.notice, Some(StatusEditNotice::Saving(current)) if current.task_id == next.task_id)
     );
 
     // The replacement Saved notice keeps its own full lifetime.
-    let replacement = state.show(StatusEditNotice::Saved("trace:2026-11-03/next".into()));
+    let replacement = state.show(StatusEditNotice::Saved(next));
     assert!(state.auto_dismiss(replacement));
     assert!(state.notice.is_none());
 }
@@ -302,7 +318,10 @@ fn failed_status_notices_stay_until_explicitly_dismissed() {
     use super::{StatusEditNotice, StatusEditNoticeState};
 
     let mut state = StatusEditNoticeState::new();
-    let failed = state.show(StatusEditNotice::Failed("Could not update status".into()));
+    let failed = state.show(StatusEditNotice::Failed(
+        status_notice_fixture(),
+        "Could not update status".into(),
+    ));
 
     // Timers never clear a Failed notice, not even its own generation.
     assert!(!state.saves_automatically());
@@ -313,6 +332,29 @@ fn failed_status_notices_stay_until_explicitly_dismissed() {
     state.dismiss();
     assert!(state.notice.is_none());
     assert!(!state.auto_dismiss(failed));
+}
+
+#[test]
+fn status_transition_label_uses_display_names_for_every_variant() {
+    use super::status_transition_label;
+    use awm_core::TaskStatus;
+
+    assert_eq!(
+        status_transition_label(&TaskStatus::Pending, &TaskStatus::InProgress),
+        "Pending → In progress"
+    );
+    assert_eq!(
+        status_transition_label(&TaskStatus::Blocked, &TaskStatus::Archived),
+        "Blocked → Archived"
+    );
+    // Unknown keeps its generic label; the raw value is not part of the label.
+    assert_eq!(
+        status_transition_label(
+            &TaskStatus::Unknown("custom".into()),
+            &TaskStatus::Completed
+        ),
+        "Unknown → Completed"
+    );
 }
 
 #[test]
