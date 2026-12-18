@@ -1,4 +1,4 @@
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc, time::Duration};
 
 use awm_core::{
     scan_workspace, task_cleanup_plan, update_task_status, update_task_tags, workspace_stats,
@@ -55,13 +55,66 @@ enum StatusEditNotice {
     Failed(String),
 }
 
+/// How long the banner for a successful status edit stays visible before it
+/// auto-dismisses.
+const STATUS_SAVED_NOTICE_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// Tracks the status-edit notice banner plus the generation guard for its
+/// auto-dismiss timer.
+///
+/// Every notice change (or manual dismissal) bumps `generation`, so a pending
+/// timer only ever clears the exact `Saved` notice it was scheduled for and
+/// never a newer notice that has since replaced it.
+struct StatusEditNoticeState {
+    notice: Option<StatusEditNotice>,
+    generation: u32,
+}
+
+impl StatusEditNoticeState {
+    fn new() -> Self {
+        Self {
+            notice: None,
+            generation: 0,
+        }
+    }
+
+    /// Show `notice`, replacing any previous one and invalidating its timer.
+    /// Returns the generation the new notice is scheduled under.
+    fn show(&mut self, notice: StatusEditNotice) -> u32 {
+        self.notice = Some(notice);
+        self.generation = self.generation.saturating_add(1);
+        self.generation
+    }
+
+    /// Whether the current notice is a `Saved` one that should auto-dismiss.
+    fn saves_automatically(&self) -> bool {
+        matches!(self.notice, Some(StatusEditNotice::Saved(_)))
+    }
+
+    /// Auto-dismiss the current notice, but only if it is the `Saved` notice
+    /// scheduled at `generation`. Returns whether the banner was cleared.
+    fn auto_dismiss(&mut self, generation: u32) -> bool {
+        if self.generation == generation && self.saves_automatically() {
+            self.notice = None;
+            return true;
+        }
+        false
+    }
+
+    /// Manually dismiss the current notice, invalidating its pending timer.
+    fn dismiss(&mut self) {
+        self.notice = None;
+        self.generation = self.generation.saturating_add(1);
+    }
+}
+
 pub struct WorkspaceView {
     shell: Shell,
     date_menu: DateFilterMenu,
     detail: Entity<DetailView>,
     tags: tags::TagPanels,
     editing_task: bool,
-    status_edit_notice: Option<StatusEditNotice>,
+    status_edit_notice: StatusEditNoticeState,
     tag_catalog: Vec<TagGroupStats>,
     workspace: Option<Arc<Workspace>>,
     load_error: Option<String>,
@@ -111,7 +164,7 @@ impl WorkspaceView {
             detail: cx.new(|cx| DetailView::new(workspace_view, window, cx)),
             tags: tags::TagPanels::new(window, cx),
             editing_task: false,
-            status_edit_notice: None,
+            status_edit_notice: StatusEditNoticeState::new(),
             tag_catalog: Vec::new(),
             workspace: None,
             load_error: None,
@@ -191,7 +244,7 @@ impl WorkspaceView {
         };
         let status_edit = matches!(edit, TaskEdit::Status(_));
         if status_edit {
-            self.status_edit_notice = Some(StatusEditNotice::Saving(task.id.clone()));
+            self.show_status_notice(StatusEditNotice::Saving(task.id.clone()), cx);
         }
         self.editing_task = true;
         cx.notify();
@@ -209,12 +262,15 @@ impl WorkspaceView {
                 }
                 if status_edit {
                     let saved = error.is_none();
-                    view.status_edit_notice = Some(match error {
-                        Some(error) => StatusEditNotice::Failed(format!(
-                            "Could not update status for {task_id}. {error}"
-                        )),
-                        None => StatusEditNotice::Saved(task_id.clone()),
-                    });
+                    view.show_status_notice(
+                        match error {
+                            Some(error) => StatusEditNotice::Failed(format!(
+                                "Could not update status for {task_id}. {error}"
+                            )),
+                            None => StatusEditNotice::Saved(task_id.clone()),
+                        },
+                        cx,
+                    );
                     view.detail.update(cx, |detail, cx| {
                         detail.finish_status_edit(&task_id, saved, cx);
                     });
@@ -230,6 +286,35 @@ impl WorkspaceView {
         })
         .detach();
         true
+    }
+
+    /// Show a new status-edit notice, replacing any previous one.
+    ///
+    /// A `Saved` notice schedules its own auto-dismiss; the generation bump
+    /// inside [`StatusEditNoticeState::show`] ensures a timer left over from an
+    /// older notice can never clear this one.
+    fn show_status_notice(&mut self, notice: StatusEditNotice, cx: &mut Context<Self>) {
+        let generation = self.status_edit_notice.show(notice);
+        if self.status_edit_notice.saves_automatically() {
+            cx.spawn(async move |view, cx| {
+                cx.background_executor()
+                    .timer(STATUS_SAVED_NOTICE_TIMEOUT)
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.status_edit_notice.auto_dismiss(generation) {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Close the status-edit notice banner (dismiss button).
+    fn dismiss_status_notice(&mut self, cx: &mut Context<Self>) {
+        self.status_edit_notice.dismiss();
+        cx.notify();
     }
 
     fn publish_snapshot(&mut self, snapshot: WorkspaceSnapshot, cx: &mut Context<Self>) {
@@ -690,24 +775,45 @@ impl WorkspaceView {
 
     fn status_edit_notice(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
-        let (message, color) = match self.status_edit_notice.as_ref()? {
-            StatusEditNotice::Saving(task) => (format!("Saving status for {task}…"), theme.info),
-            StatusEditNotice::Saved(task) => (format!("Updated status for {task}"), theme.success),
-            StatusEditNotice::Failed(message) => (message.clone(), theme.danger),
+        let (message, color, dismissible) = match self.status_edit_notice.notice.as_ref()? {
+            StatusEditNotice::Saving(task) => {
+                (format!("Saving status for {task}…"), theme.info, false)
+            }
+            StatusEditNotice::Saved(task) => {
+                (format!("Updated status for {task}"), theme.success, false)
+            }
+            StatusEditNotice::Failed(message) => (message.clone(), theme.danger, true),
         };
         Some(
-            div()
+            h_flex()
                 .id("task-status-save-notice")
                 .accessibility_id("task-status-save-notice")
                 .role(Role::Status)
                 .aria_label(message.clone())
+                .flex_none()
+                .gap_2()
                 .px_4()
                 .py_2()
                 .bg(color.opacity(0.15))
                 .text_sm()
-                .text_ellipsis()
-                .child(message.clone())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .child(message.clone()),
+                )
                 .tooltip(move |window, cx| Tooltip::new(message.clone()).build(window, cx))
+                .when(dismissible, |banner| {
+                    banner.child(
+                        Button::new("dismiss-task-status-notice")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Close)
+                            .accessibility_label("Close notice")
+                            .on_click(cx.listener(|view, _, _, cx| view.dismiss_status_notice(cx))),
+                    )
+                })
                 .into_any_element(),
         )
     }

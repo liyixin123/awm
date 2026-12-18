@@ -258,6 +258,64 @@ fn write_file(root: &Path, relative: &str, contents: &str) {
 }
 
 #[test]
+fn saved_status_notices_auto_dismiss_only_via_their_own_timer() {
+    use super::{StatusEditNotice, StatusEditNoticeState};
+
+    let mut state = StatusEditNoticeState::new();
+
+    // Saving stays visible for the whole edit; no timer may clear it.
+    let saving = state.show(StatusEditNotice::Saving("trace:2026-11-02/rework".into()));
+    assert!(!state.saves_automatically());
+    assert!(!state.auto_dismiss(saving));
+    assert!(state.notice.is_some());
+
+    // Saved auto-dismisses exactly once its own generation fires.
+    let saved = state.show(StatusEditNotice::Saved("trace:2026-11-02/rework".into()));
+    assert!(state.saves_automatically());
+    assert!(state.auto_dismiss(saved));
+    assert!(state.notice.is_none());
+}
+
+#[test]
+fn a_stale_status_notice_timer_never_clears_a_newer_notice() {
+    use super::{StatusEditNotice, StatusEditNoticeState};
+
+    let mut state = StatusEditNoticeState::new();
+
+    // A new edit replaces the Saved notice before its timer fires; the stale
+    // timer must not clear the replacement.
+    let saved = state.show(StatusEditNotice::Saved("trace:2026-11-02/rework".into()));
+    state.show(StatusEditNotice::Saving("trace:2026-11-03/next".into()));
+    assert!(!state.auto_dismiss(saved));
+    assert!(
+        matches!(&state.notice, Some(StatusEditNotice::Saving(task)) if task == "trace:2026-11-03/next")
+    );
+
+    // The replacement Saved notice keeps its own full lifetime.
+    let replacement = state.show(StatusEditNotice::Saved("trace:2026-11-03/next".into()));
+    assert!(state.auto_dismiss(replacement));
+    assert!(state.notice.is_none());
+}
+
+#[test]
+fn failed_status_notices_stay_until_explicitly_dismissed() {
+    use super::{StatusEditNotice, StatusEditNoticeState};
+
+    let mut state = StatusEditNoticeState::new();
+    let failed = state.show(StatusEditNotice::Failed("Could not update status".into()));
+
+    // Timers never clear a Failed notice, not even its own generation.
+    assert!(!state.saves_automatically());
+    assert!(!state.auto_dismiss(failed));
+    assert!(state.notice.is_some());
+
+    // Dismissal clears the banner and invalidates any pending timer.
+    state.dismiss();
+    assert!(state.notice.is_none());
+    assert!(!state.auto_dismiss(failed));
+}
+
+#[test]
 fn tag_filter_counts_use_the_non_tag_baseline_and_stats_use_visible_tasks() {
     use crate::tag_ui::FilterTagCounts;
     use awm_core::{workspace_stats, DateRange, TagMatchMode, TaskStatus};
