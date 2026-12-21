@@ -564,7 +564,7 @@ dependencies = [
 
 [[package]]
 name = "awm-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "awm-core",
  "clap",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "awm-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "chrono",
  "rustix",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "awm-gui"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "awm-core",
  "chrono",

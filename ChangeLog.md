@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-21
+
+### 工作流与桌面端
+
+- 优化桌面端 Workflows 面板：移除低频模板实例化表单（CLI `awm workflows init` 保持不变），改为 `workflow.md` 正文渲染预览、目录快捷打开与关联标签任务跳转
+
+### 工程化与质量
+
+- 修复 Unix 清理计划测试路径排序断言，新增 CLI `--help` 契约防漂移测试，并将打包脚本单测纳入 `just verify` 与可选 `pre-commit` 钩子
+- 新增锁定版本 GPUI 踩坑速查（`docs/agents/gpui-notes.md`）并精简 `AGENTS.md` 为按需指针
+
+### Git 提交
+
+- chore(dev): 修复 Unix 清理测试断言并补齐 GPUI 速查与验证防漂移 (529fc13)
+- feat(gui): Workflows 面板改为文档预览与关联任务跳转 (fcb3847)
+
 ## [0.3.0] - 2026-12-21
 
 ### 任务与检索
