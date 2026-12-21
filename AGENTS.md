@@ -12,6 +12,10 @@ Uses the five default canonical triage labels (`needs-triage`, `needs-info`, `re
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at repo root). See `docs/agents/domain.md`.
 
+### CLI docs & Agent skill sync
+
+Downstream Agent tool reference (`tools/awm/README.md`) and Skill (`.agents/skills/awm-cli/SKILL.md`) live in `agent-workspace`. Any CLI subcommand, flag, alias, `--json` schema, or safety boundary change must keep them in sync. See `docs/agents/cli-docs-sync.md`.
+
 ## WSL build & verification
 
 On WSL2, always build and verify with Windows native Cargo/Just outside the sandbox via `cmd.exe /c "cd /d E:\Repo\rust_project\awm && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked && cargo test --workspace --locked" < /dev/null` (running `cmd.exe` inside a restricted sandbox fails with WSL `vsock` errors; never compile or verify with Linux `cargo`).

@@ -140,12 +140,16 @@ CLI 也接受任务目录或唯一的任务 ID 片段。可设置的状态包括
 ### 已完成
 
 - [x] **任务浏览与筛选**。扫描 `tasks/YYYY-MM-DD/<任务名>/`，任务 ID 统一为 `trace:YYYY-MM-DD/<任务名>`。桌面端支持按日期范围、状态、标签和关键词筛选。
-- [x] **任务详情**。桌面端可预览 `README.md` 和任务目录下 `final/`、`output/` 中的文本报告，查看 `raw/`、`input/` 中的原始附件，并打开或复制任务目录路径。
+- [x] **跨任务全文搜索**。CLI `list --query` 与桌面端关键词框同时搜索标题、摘要、标签与 Trace `README.md` 正文（不含 frontmatter 与附件）。
+- [x] **任务详情与正文编辑**。桌面端可预览 `README.md` 和任务目录下 `final/`、`output/` 中的文本报告，查看 `raw/`、`input/` 中的原始附件，打开或复制任务目录路径，并支持直接编辑 `README.md` 正文（逐字节保留 YAML frontmatter 与原换行/编码）。
 - [x] **标签管理与统计**。从 `config/tags.json` 读取工作流标签定义，支持按标签筛选、查看用量和状态分布。桌面端和 CLI 均可编辑标签，原子更新 `README.md` 中的标签和更新时间。
 - [x] **只读清理计划**。列出任务内 `tmp/`、`runs/*/scratch/` 与工作区根目录 `cache/`、`tmp/` 中的清理候选（含安全等级与大小汇总），支持桌面端清理计划总览查看和 CLI 查询。
-- [x] **CLI 的结构化输出**。`list`、`show`、`stats`、`tags`、`tag`、`status` 和 `cleanup-plan` 均支持 `--json`。
+- [x] **CLI 的结构化输出**。`list`、`show`、`stats`、`tags`、`tag`、`status`、`cleanup-plan`/`cleanup`、`workflows` 和 `workspace` 均支持 `--json`。
 - [x] **快捷更新任务状态**。在桌面端和 CLI 中修改状态，写回 `README.md` 的 `status` 和 `updated_at`。桌面端保存后刷新当前列表和统计。
 - [x] **执行安全清理**。支持在桌面端清理计划总览中勾选候选（单选/多选/全选/仅选安全项）并在 CLI 通过 `--execute` 选择清理候选，经明确确认后逐项移入系统回收站，完成后自动刷新清理视图、任务列表与统计。
+- [x] **工作流模板管理**。CLI（`awm workflows list/init`）与桌面端支持发现 `workflows/` 下的模板并替换占位符实例化新工作流目录。
+- [x] **多工作区管理**。支持配置多个工作区并通过 CLI（`awm workspace list/add/use/remove`）与桌面端下拉选择器一键切换，自动兼容旧版单键配置并保持环境变量临时覆盖优先级。
+- [x] **Agent 工具说明与 Skill**。在 `agent-workspace` 提供 `tools/awm/README.md` 与 `.agents/skills/awm-cli/SKILL.md`，同步维护约定见 [docs/agents/cli-docs-sync.md](./docs/agents/cli-docs-sync.md)。
 
 ### 计划开发（V2）
 
@@ -153,7 +157,4 @@ CLI 也接受任务目录或唯一的任务 ID 片段。可设置的状态包括
 
 ### 后续方向（V3，按需安排）
 
-- [ ] 在 `agent-workspace` 中提供工具说明和 Skill，方便 Agent 调用 `awm-cli`。
-- [ ] 跨任务全文搜索。
 - [ ] 浏览工作区根目录下的历史 `output/` 归档。
-- [ ] 工作流模板管理。

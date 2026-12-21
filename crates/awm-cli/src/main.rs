@@ -61,7 +61,7 @@ struct ListArgs {
     /// Show Tasks with any of the specified statuses
     #[arg(long = "status", value_delimiter = ',', value_name = "STATUS", value_parser = parse_status)]
     statuses: Vec<TaskStatus>,
-    /// Search title, summary, and tags
+    /// Search title, summary, tags, and README body
     #[arg(long, value_name = "TEXT")]
     query: Option<String>,
     /// Show Tasks with non-empty temporary artifacts
