@@ -192,6 +192,14 @@ impl Field<'_> {
 }
 
 impl Header<'_> {
+    pub(crate) fn prefix<'a>(&self, contents: &'a str) -> &'a str {
+        &contents[..contents.len() - self.body.len()]
+    }
+
+    pub(crate) fn newline(&self) -> &str {
+        self.newline
+    }
+
     pub(crate) fn write_tags(
         &self,
         contents: &str,

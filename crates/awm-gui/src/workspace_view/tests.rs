@@ -650,3 +650,67 @@ fn query_matches_readme_body_without_frontmatter_or_attachments() {
     shell.update_filter(|filter| filter.query = Some("attachmentonly".into()));
     assert_eq!(shell.task_count(), 0);
 }
+
+#[test]
+fn saving_body_refreshes_title_summary_and_search_while_preserving_frontmatter() {
+    use super::{edit_task_and_rescan, TaskEdit};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let options = workspace_options(fixture.path());
+    let root = options.workspace.as_deref().unwrap();
+    let frontmatter = "---\r\ndate: 2026-11-23\r\nstatus: in_progress\r\ntags: [Review]\r\nupdated_at: 2026-11-20T09:00:00+08:00\r\n---\r\n";
+    let trace = root.join("tasks/2026-11-23/body-edit");
+    write_file(
+        &trace,
+        "README.md",
+        &format!("{frontmatter}\r\n# Original Title\r\n\r\nOld body text.\r\n"),
+    );
+
+    let broken = root.join("tasks/2026-11-23/broken");
+    let broken_contents = "---\ndate: 2026-11-23\nstatus: pending\n\n# Unclosed\n";
+    write_file(&broken, "README.md", broken_contents);
+
+    let snapshot = load_workspace(&options).unwrap();
+    let mut shell = Shell::new("2026-11".parse().unwrap());
+    shell.replace_scan(snapshot.scan, snapshot.reclaimable_by_task);
+    shell.select("trace:2026-11-23/body-edit");
+
+    let (updated, error) = edit_task_and_rescan(
+        snapshot.workspace,
+        shell.selected().unwrap(),
+        TaskEdit::Body(
+            "\n# Revised Title\n\n- **Summary**: Fresh summary\n\nBodyNeedle20\n".into(),
+        ),
+    );
+    assert_eq!(error, None);
+    let updated = updated.unwrap();
+    shell.replace_scan(updated.scan, updated.reclaimable_by_task);
+
+    // Title, summary, and full-text search index all refresh while frontmatter bytes stay untouched.
+    let selected = shell.selected().unwrap();
+    assert_eq!(selected.title, "Revised Title");
+    assert_eq!(selected.tags, ["Review"]);
+    assert_eq!(
+        fs::read_to_string(trace.join("README.md")).unwrap(),
+        format!(
+            "{frontmatter}\r\n# Revised Title\r\n\r\n- **Summary**: Fresh summary\r\n\r\nBodyNeedle20\r\n"
+        )
+    );
+    shell.update_filter(|filter| filter.query = Some("bodyneedle20".into()));
+    assert_eq!(shell.task_count(), 1);
+    shell.update_filter(|filter| filter.query = None);
+
+    // Failure on unclosed frontmatter returns an error without modifying the file.
+    shell.select("trace:2026-11-23/broken");
+    let (failed_snapshot, error) = edit_task_and_rescan(
+        updated.workspace,
+        shell.selected().unwrap(),
+        TaskEdit::Body("# Attempted edit\n".into()),
+    );
+    assert!(failed_snapshot.is_none());
+    assert!(error.unwrap().contains("unclosed YAML frontmatter"));
+    assert_eq!(
+        fs::read_to_string(broken.join("README.md")).unwrap(),
+        broken_contents
+    );
+}

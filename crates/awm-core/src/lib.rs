@@ -11,6 +11,7 @@ mod workspace;
 
 pub use workspace::{Workspace, WorkspaceConfig, WorkspaceError, WorkspaceOptions};
 
+mod body_edit;
 mod cleanup;
 mod date_range;
 mod detail;
@@ -29,6 +30,7 @@ mod task;
 mod timestamp;
 mod trace;
 
+pub use body_edit::{update_task_body, BodyEditResult};
 pub use cleanup::{
     cleanup_plan, execute_cleanup, execute_cleanup_with, task_cleanup_plan, workspace_cleanup_plan,
     CleanupCandidate, CleanupExecutionResult, CleanupItemResult, CleanupItemStatus, CleanupOptions,

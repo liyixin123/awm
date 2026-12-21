@@ -75,6 +75,36 @@ pub(crate) fn edit_readme<T>(
     field: &str,
     edit: impl FnOnce(&Header<'_>, &str, &str, &Path) -> Result<(T, String), MetadataEditError>,
 ) -> Result<(T, String, PathBuf), MetadataEditError> {
+    let ((result, updated_at), readme_path) =
+        edit_readme_raw(workspace, task, |text, readme_path| {
+            let header = match frontmatter::parse(text) {
+                Frontmatter::Present(header) => header,
+                Frontmatter::Absent => {
+                    return Err(MetadataEditError::new(
+                        "missing_frontmatter",
+                        Some(readme_path),
+                        format!("migrate README.md to YAML frontmatter before editing {field}"),
+                    ))
+                }
+                Frontmatter::Unclosed => {
+                    return Err(MetadataEditError::invalid(
+                        readme_path,
+                        "unclosed YAML frontmatter",
+                    ))
+                }
+            };
+            let updated_at = Local::now().to_rfc3339_opts(SecondsFormat::Micros, false);
+            let (result, new_readme) = edit(&header, text, &updated_at, readme_path)?;
+            Ok(((result, updated_at), new_readme))
+        })?;
+    Ok((result, updated_at, readme_path))
+}
+
+pub(crate) fn edit_readme_raw<T>(
+    workspace: &Workspace,
+    task: &TaskSummary,
+    edit: impl FnOnce(&str, &Path) -> Result<(T, String), MetadataEditError>,
+) -> Result<(T, PathBuf), MetadataEditError> {
     let root = workspace.trace_root.as_deref().ok_or_else(|| {
         MetadataEditError::new("missing_trace_root", None, "Workspace has no Trace Root")
     })?;
@@ -104,30 +134,13 @@ pub(crate) fn edit_readme<T>(
     })?;
     let readme_path = dir.path.join(README);
     let text = utf8(&readme, &readme_path)?;
-    let header = match frontmatter::parse(text) {
-        Frontmatter::Present(header) => header,
-        Frontmatter::Absent => {
-            return Err(MetadataEditError::new(
-                "missing_frontmatter",
-                Some(&readme_path),
-                format!("migrate README.md to YAML frontmatter before editing {field}"),
-            ))
-        }
-        Frontmatter::Unclosed => {
-            return Err(MetadataEditError::invalid(
-                &readme_path,
-                "unclosed YAML frontmatter",
-            ))
-        }
-    };
-    let updated_at = Local::now().to_rfc3339_opts(SecondsFormat::Micros, false);
-    let (result, new_readme) = edit(&header, text, &updated_at, &readme_path)?;
+    let (result, new_readme) = edit(text, &readme_path)?;
     let new_readme = stage(&dir, README, new_readme.as_bytes(), &readme)?;
     unchanged(&dir, &readme)?;
     new_readme
         .replace(README)
         .map_err(|error| MetadataEditError::storage(&readme_path, error))?;
-    Ok((result, updated_at, readme_path))
+    Ok((result, readme_path))
 }
 
 fn conflict(path: &Path) -> MetadataEditError {

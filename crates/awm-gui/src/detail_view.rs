@@ -23,6 +23,7 @@ use crate::{
     workspace_view::{chip, format_bytes, status_color, status_label, WorkspaceView},
 };
 
+mod body;
 mod status;
 mod tags;
 
@@ -80,6 +81,7 @@ pub struct DetailView {
     workspace: WeakEntity<WorkspaceView>,
     status_draft: Option<TaskStatus>,
     tag_editor: tags::TagEditor,
+    body_editor: body::BodyEditor,
 }
 
 impl DetailView {
@@ -100,6 +102,7 @@ impl DetailView {
             workspace,
             status_draft: None,
             tag_editor: tags::TagEditor::new(window, cx),
+            body_editor: body::BodyEditor::new(window, cx),
         }
     }
 
@@ -107,6 +110,7 @@ impl DetailView {
         self.tag_editor.close();
         self.status_draft = None;
         if refreshed {
+            self.body_editor.cancel();
             self.task = None;
             self.snapshot = None;
             self.load_task = None;
@@ -128,6 +132,7 @@ impl DetailView {
             self.tab = DetailTab::Overview;
             self.report = None;
             self.tag_editor.reset();
+            self.body_editor.cancel();
             self.status_draft = None;
         }
         let task = task.clone();
@@ -304,14 +309,28 @@ impl DetailView {
         snapshot: &DetailSnapshot,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        if self.body_editor.is_editing() {
+            return self.body_editor_panel(task, cx);
+        }
+        let show_open = snapshot.overview.truncated
+            || matches!(snapshot.overview.content, PreviewContent::Metadata);
+        let edit_button = self.body_edit_button(cx);
         v_flex()
             .gap_3()
-            .when(
-                snapshot.overview.truncated
-                    || matches!(snapshot.overview.content, PreviewContent::Metadata),
-                |overview| overview.child(self.open_button(&snapshot.overview_file, cx)),
-            )
+            .when(show_open || edit_button.is_some(), |overview| {
+                overview.child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .children(edit_button)
+                        .when(show_open, |row| {
+                            row.child(self.open_button(&snapshot.overview_file, cx))
+                        }),
+                )
+            })
+            .children(self.body_error_banner(cx))
             .child(self.file_preview(task, &snapshot.overview_file, &snapshot.overview))
+            .into_any_element()
     }
 
     fn final_reports(
@@ -421,21 +440,25 @@ impl Render for DetailView {
         let Some(task) = &self.task else {
             return div().into_any_element();
         };
-        let content = match &self.snapshot {
-            Some(snapshot) => match self.tab {
-                DetailTab::Overview => self.overview(task, snapshot, cx).into_any_element(),
-                DetailTab::FinalReports => self
-                    .final_reports(task, &snapshot.inventory.final_deliverables, cx)
-                    .into_any_element(),
-                DetailTab::RawInputs => self
-                    .raw_inputs(&snapshot.inventory.raw_inputs, cx)
-                    .into_any_element(),
-                DetailTab::TemporaryArtifacts => {
-                    temporary_artifacts(task, &snapshot.inventory.temporary_artifacts, cx)
-                        .into_any_element()
-                }
-            },
-            None => div().child("Loading Task details…").into_any_element(),
+        let content = if self.tab == DetailTab::Overview && self.body_editor.is_editing() {
+            self.body_editor_panel(task, cx)
+        } else {
+            match &self.snapshot {
+                Some(snapshot) => match self.tab {
+                    DetailTab::Overview => self.overview(task, snapshot, cx).into_any_element(),
+                    DetailTab::FinalReports => self
+                        .final_reports(task, &snapshot.inventory.final_deliverables, cx)
+                        .into_any_element(),
+                    DetailTab::RawInputs => self
+                        .raw_inputs(&snapshot.inventory.raw_inputs, cx)
+                        .into_any_element(),
+                    DetailTab::TemporaryArtifacts => {
+                        temporary_artifacts(task, &snapshot.inventory.temporary_artifacts, cx)
+                            .into_any_element()
+                    }
+                },
+                None => div().child("Loading Task details…").into_any_element(),
+            }
         };
         let tabs = TabBar::new("task-detail-tabs")
             .underline()

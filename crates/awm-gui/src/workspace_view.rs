@@ -1,9 +1,9 @@
 use std::{collections::HashMap, ops::Range, sync::Arc, time::Duration};
 
 use awm_core::{
-    scan_workspace, task_cleanup_plan, update_task_status, update_task_tags, workspace_stats,
-    CleanupCandidate, CleanupOptions, MetadataEditError, Month, ScanResult, TagEditOp,
-    TagGroupStats, TaskFilter, TaskStatus, TaskSummary, Workspace, WorkspaceError,
+    scan_workspace, task_cleanup_plan, update_task_body, update_task_status, update_task_tags,
+    workspace_stats, CleanupCandidate, CleanupOptions, MetadataEditError, Month, ScanResult,
+    TagEditOp, TagGroupStats, TaskFilter, TaskStatus, TaskSummary, Workspace, WorkspaceError,
     WorkspaceOptions,
 };
 use chrono::{Local, NaiveDate};
@@ -52,6 +52,7 @@ struct WorkspaceSnapshot {
 enum TaskEdit {
     Tags(TagEditOp),
     Status(TaskStatus),
+    Body(String),
 }
 
 /// The status transition a status-edit notice describes.
@@ -199,7 +200,11 @@ impl WorkspaceView {
     fn refresh(&mut self, manual: bool, cx: &mut Context<Self>) {
         self.manual_refresh |= manual;
         cx.notify();
-        if self.loading || self.editing_task || self.cleanup.is_executing() {
+        if self.loading
+            || self.editing_task
+            || self.cleanup.is_executing()
+            || self.detail.read(cx).is_editing_body()
+        {
             self.refresh_queued = true;
             return;
         }
@@ -229,6 +234,12 @@ impl WorkspaceView {
         .detach();
     }
 
+    pub(crate) fn flush_queued_refresh(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.refresh_queued) {
+            self.refresh(false, cx);
+        }
+    }
+
     pub(crate) fn can_edit_task(&self) -> bool {
         self.workspace.is_some()
             && !self.loading
@@ -243,6 +254,15 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> bool {
         self.edit_task(task_id, TaskEdit::Status(status), cx)
+    }
+
+    pub(crate) fn edit_task_body(
+        &mut self,
+        task_id: &str,
+        body: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.edit_task(task_id, TaskEdit::Body(body), cx)
     }
 
     fn edit_task(&mut self, task_id: &str, edit: TaskEdit, cx: &mut Context<Self>) -> bool {
@@ -266,8 +286,9 @@ impl WorkspaceView {
                 from: task.status.clone(),
                 to: to.clone(),
             }),
-            TaskEdit::Tags(_) => None,
+            TaskEdit::Tags(_) | TaskEdit::Body(_) => None,
         };
+        let is_body_edit = matches!(&edit, TaskEdit::Body(_));
         if let Some(transition) = &status_transition {
             self.show_status_notice(StatusEditNotice::Saving(transition.clone()), cx);
         }
@@ -296,6 +317,10 @@ impl WorkspaceView {
                     );
                     view.detail.update(cx, |detail, cx| {
                         detail.finish_status_edit(&task_id, saved, cx);
+                    });
+                } else if is_body_edit {
+                    view.detail.update(cx, |detail, cx| {
+                        detail.finish_body_edit(&task_id, error, cx)
                     });
                 } else {
                     view.detail
@@ -1158,6 +1183,7 @@ fn edit_task_and_rescan(
     let result = match edit {
         TaskEdit::Tags(op) => update_task_tags(&workspace, task, op).map(|_| ()),
         TaskEdit::Status(status) => update_task_status(&workspace, task, status).map(|_| ()),
+        TaskEdit::Body(body) => update_task_body(&workspace, task, &body).map(|_| ()),
     };
     match result {
         Ok(()) => (Some(scan_snapshot(workspace)), None),
