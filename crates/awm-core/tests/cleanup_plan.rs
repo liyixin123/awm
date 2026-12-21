@@ -280,12 +280,14 @@ fn does_not_follow_symlinks_in_scratch_or_at_discovered_directory_boundaries() {
     };
 
     let plan = cleanup_plan(&workspace, &CleanupOptions::default());
+    // `cleanup.rs` sorts candidates by `a.path.cmp(&b.path)`; `tasks/...` sorts
+    // before `tmp/...`, so the scratch file inside the Task comes first.
     assert_eq!(
         plan.candidates
             .into_iter()
             .map(|entry| entry.path)
             .collect::<Vec<_>>(),
-        [repo.join("tmp/global"), allowed]
+        [allowed, repo.join("tmp/global")]
     );
     let alias_only = Workspace {
         trace_root: Some(data_alias.join("tasks")),

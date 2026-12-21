@@ -59,8 +59,8 @@ fmt-check:
 lint:
     cargo clippy --workspace --all-targets --locked
 
-# Check formatting, run Clippy, and run tests.
-verify: fmt-check lint test
+# Check formatting, run Clippy, run tests, and test the packaging scripts.
+verify: fmt-check lint test test-pack
 
 # Show the CLI commands and options.
 cli-help:
