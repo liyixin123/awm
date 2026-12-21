@@ -1,6 +1,6 @@
 use awm_core::{
-    cleanup_plan, execute_cleanup_with, CleanupCandidate, CleanupItemStatus, CleanupOptions,
-    CleanupSafety, Workspace,
+    cleanup_plan, execute_cleanup_with, scan_workspace, workspace_cleanup_plan, CleanupCandidate,
+    CleanupItemStatus, CleanupOptions, CleanupSafety, Workspace,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -551,4 +551,91 @@ fn execute_cleanup_refuses_junctions() {
     assert!(!trash_called);
     assert_eq!(result.failed_count, 1);
     assert!(external.exists());
+}
+
+#[test]
+fn workspace_cleanup_plan_combines_global_scratch_with_supplied_tasks() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("repo");
+    let cache = write(&repo, "cache/item.bin", "123456");
+    let global_tmp = write(&repo, "tmp/global.tmp", "12");
+    write(&repo, "cache/README.md", "protected");
+
+    let done = repo.join("tasks/2026-11-01/done");
+    write(
+        &done,
+        "README.md",
+        "# Done\n- **Date**: 2026-11-01\n- **Status**: completed\n",
+    );
+    let done_tmp = write(&done, "tmp/done.tmp", "123");
+
+    let active = repo.join("tasks/2026-11-02/active");
+    write(
+        &active,
+        "README.md",
+        "# Active\n- **Date**: 2026-11-02\n- **Status**: in_progress\n",
+    );
+    let active_run = write(&active, "runs/01/scratch/wip.tmp", "1234");
+
+    let omitted = repo.join("tasks/2026-10-01/omitted");
+    write(
+        &omitted,
+        "README.md",
+        "# Omitted\n- **Date**: 2026-10-01\n- **Status**: completed\n",
+    );
+    write(&omitted, "tmp/old.tmp", "123456789");
+
+    let workspace = Workspace {
+        trace_root: Some(repo.join("tasks")),
+        ..Workspace::default()
+    };
+    let scan = scan_workspace(&workspace);
+    let visible: Vec<_> = scan
+        .tasks
+        .iter()
+        .filter(|task| task.date.starts_with("2026-11"))
+        .collect();
+
+    let plan = workspace_cleanup_plan(
+        &workspace,
+        visible,
+        &CleanupOptions {
+            month: None,
+            min_bytes: 0,
+            include_risky: true,
+        },
+    );
+
+    let summary: Vec<(&Path, u64, CleanupSafety, Option<&str>)> = plan
+        .candidates
+        .iter()
+        .map(|candidate| {
+            (
+                candidate.path.as_path(),
+                candidate.bytes,
+                candidate.safety_level,
+                candidate.task_id.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (cache.as_path(), 6, CleanupSafety::Safe, None),
+            (
+                done_tmp.as_path(),
+                3,
+                CleanupSafety::Safe,
+                Some("trace:2026-11-01/done")
+            ),
+            (
+                active_run.as_path(),
+                4,
+                CleanupSafety::ReviewRequired,
+                Some("trace:2026-11-02/active")
+            ),
+            (global_tmp.as_path(), 2, CleanupSafety::Safe, None),
+        ]
+    );
+    assert_eq!(plan.total_reclaimable_bytes, 15);
 }

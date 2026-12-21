@@ -24,6 +24,7 @@ use gpui_component::{
 };
 
 use crate::{
+    cleanup_view::{build_cleanup_overview, CleanupViewState},
     date_filter::{date_trigger_label, DateFilterMenu, DateMenuMode, MonthStep},
     detail_view::DetailView,
     shell::Shell,
@@ -120,6 +121,7 @@ pub struct WorkspaceView {
     shell: Shell,
     date_menu: DateFilterMenu,
     detail: Entity<DetailView>,
+    cleanup: CleanupViewState,
     tags: tags::TagPanels,
     editing_task: bool,
     status_edit_notice: StatusEditNoticeState,
@@ -170,6 +172,7 @@ impl WorkspaceView {
             shell: Shell::new(current_month),
             date_menu: DateFilterMenu::new(current_month),
             detail: cx.new(|cx| DetailView::new(workspace_view, window, cx)),
+            cleanup: CleanupViewState::new(),
             tags: tags::TagPanels::new(window, cx),
             editing_task: false,
             status_edit_notice: StatusEditNoticeState::new(),
@@ -337,6 +340,7 @@ impl WorkspaceView {
             .replace_scan(snapshot.scan, snapshot.reclaimable_by_task);
         self.update_detail(true, cx);
         self.refresh_tag_stats(cx);
+        self.refresh_cleanup_plan(cx);
         self.load_error = None;
     }
 
@@ -350,8 +354,9 @@ impl WorkspaceView {
         self.sync_filtered_tasks(cx);
     }
 
-    fn sync_filtered_tasks(&self, cx: &mut Context<Self>) {
+    fn sync_filtered_tasks(&mut self, cx: &mut Context<Self>) {
         self.update_detail(false, cx);
+        self.refresh_cleanup_plan(cx);
         if self.shell.task_count() > 0 {
             self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
         }
@@ -451,6 +456,7 @@ impl WorkspaceView {
             )
             .child(has_tmp)
             .child(self.stats_popover(cx))
+            .child(self.cleanup_button(cx))
             .child(
                 Button::new("refresh")
                     .small()
@@ -470,6 +476,56 @@ impl WorkspaceView {
                     .on_click(cx.listener(|view, _, _, cx| view.refresh(true, cx))),
             )
             .child(self.workspace_button(cx))
+    }
+
+    pub(crate) fn toggle_cleanup_plan(&mut self, cx: &mut Context<Self>) {
+        if self.cleanup.is_open() {
+            self.cleanup.close();
+            cx.notify();
+        } else {
+            self.cleanup.open();
+            self.refresh_cleanup_plan(cx);
+        }
+    }
+
+    pub(crate) fn close_cleanup_plan(&mut self, cx: &mut Context<Self>) {
+        if self.cleanup.is_open() {
+            self.cleanup.close();
+            cx.notify();
+        }
+    }
+
+    fn refresh_cleanup_plan(&mut self, cx: &mut Context<Self>) {
+        if !self.cleanup.is_open() {
+            return;
+        }
+        let Some(workspace) = self.workspace.clone() else {
+            self.cleanup.clear_data();
+            cx.notify();
+            return;
+        };
+        let visible_tasks: Vec<TaskSummary> = self.shell.visible_tasks().cloned().collect();
+        let total_task_count = self.shell.total_task_count();
+        let job = cx.background_executor().spawn(async move {
+            build_cleanup_overview(&workspace, &visible_tasks, total_task_count)
+        });
+        let task = cx.spawn(async move |view, cx| {
+            let overview = job.await;
+            let _ = view.update(cx, |view, cx| {
+                view.cleanup.finish_loading(overview);
+                cx.notify();
+            });
+        });
+        self.cleanup.set_loading(task);
+        cx.notify();
+    }
+
+    fn cleanup_button(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        self.cleanup.render_button(cx)
+    }
+
+    fn cleanup_pane(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.cleanup.render_pane(self.workspace.is_some(), cx)
     }
 
     fn workspace_button(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
@@ -904,8 +960,10 @@ impl Render for WorkspaceView {
             .child(self.toolbar(cx))
             .children(self.status_notice(cx))
             .children(self.status_edit_notice(cx))
-            .child(
-                div().flex_1().min_h_0().w_full().overflow_hidden().child(
+            .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(
+                if self.cleanup.is_open() {
+                    self.cleanup_pane(cx)
+                } else {
                     h_resizable("workspace-split")
                         .child(
                             resizable_panel()
@@ -918,9 +976,10 @@ impl Render for WorkspaceView {
                             resizable_panel()
                                 .size_range(px(320.)..Pixels::MAX)
                                 .child(self.detail_pane(cx)),
-                        ),
-                ),
-            )
+                        )
+                        .into_any_element()
+                },
+            ))
     }
 }
 

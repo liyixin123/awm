@@ -106,6 +106,10 @@ impl Shell {
         self.visible_indices.len()
     }
 
+    pub fn total_task_count(&self) -> usize {
+        self.scan.as_ref().map_or(0, |scan| scan.tasks.len())
+    }
+
     pub fn reclaimable_bytes(&self) -> u64 {
         self.reclaimable_bytes
     }

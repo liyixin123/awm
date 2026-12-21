@@ -63,16 +63,22 @@ pub fn cleanup_plan(workspace: &Workspace, options: &CleanupOptions) -> CleanupP
     let mut plan = CleanupPlan::default();
     let scan = scan_workspace(workspace);
     plan.warnings.extend(scan.warnings);
-
-    if let Some(root) = workspace
-        .repo_root()
-        .filter(|path| existing_directory(path, &mut plan.warnings))
-    {
-        for name in GLOBAL_SCRATCH {
-            plan.add_directory(&root.join(name), None, options.min_bytes);
-        }
-    }
+    plan.add_global(workspace, options.min_bytes);
     plan.add_tasks(&scan.tasks, options);
+    plan.sort_candidates();
+    plan
+}
+
+/// Calculate cleanup candidates for already-scanned Tasks plus global Workspace
+/// scratch (`cache/` and `tmp/`) without rescanning all Tasks in the Workspace.
+pub fn workspace_cleanup_plan<'a>(
+    workspace: &Workspace,
+    tasks: impl IntoIterator<Item = &'a TaskSummary>,
+    options: &CleanupOptions,
+) -> CleanupPlan {
+    let mut plan = CleanupPlan::default();
+    plan.add_global(workspace, options.min_bytes);
+    plan.add_tasks(tasks, options);
     plan.sort_candidates();
     plan
 }
@@ -89,6 +95,17 @@ pub fn task_cleanup_plan<'a>(
 }
 
 impl CleanupPlan {
+    fn add_global(&mut self, workspace: &Workspace, min_bytes: u64) {
+        if let Some(root) = workspace
+            .repo_root()
+            .filter(|path| existing_directory(path, &mut self.warnings))
+        {
+            for name in GLOBAL_SCRATCH {
+                self.add_directory(&root.join(name), None, min_bytes);
+            }
+        }
+    }
+
     fn add_tasks<'a>(
         &mut self,
         tasks: impl IntoIterator<Item = &'a TaskSummary>,
