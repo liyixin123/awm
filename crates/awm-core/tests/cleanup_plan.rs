@@ -1,4 +1,7 @@
-use awm_core::{cleanup_plan, CleanupOptions, CleanupSafety, Workspace};
+use awm_core::{
+    cleanup_plan, execute_cleanup_with, CleanupCandidate, CleanupItemStatus, CleanupOptions,
+    CleanupSafety, Workspace,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -292,4 +295,260 @@ fn does_not_follow_symlinks_in_scratch_or_at_discovered_directory_boundaries() {
         .candidates
         .is_empty());
     assert_eq!(fs::read(&external).unwrap(), b"keep");
+}
+
+#[test]
+fn execute_cleanup_handles_removed_skipped_failed_and_reclaimed_bytes() {
+    let fixture = tempfile::tempdir().unwrap();
+    let trace_root = fixture.path().join("tasks");
+    let repo = fixture.path().to_owned();
+    let done = trace_root.join("2026-10-04/done");
+    let wip = trace_root.join("2026-10-04/wip");
+    write(
+        &done,
+        "README.md",
+        "# Done\n- **Date**: 2026-10-04\n- **Status**: completed\n",
+    );
+    write(
+        &wip,
+        "README.md",
+        "# Wip\n- **Date**: 2026-10-04\n- **Status**: in_progress\n",
+    );
+    let done_file = write(&done, "tmp/done.tmp", "12345");
+    let wip_file = write(&wip, "tmp/wip.tmp", "1234");
+    let gone_file = write(&repo, "cache/gone.tmp", "123456");
+    let fail_file = write(&repo, "tmp/fail.tmp", "123");
+    let workspace = Workspace {
+        trace_root: Some(trace_root),
+        ..Workspace::default()
+    };
+
+    let plan = cleanup_plan(
+        &workspace,
+        &CleanupOptions {
+            include_risky: true,
+            ..CleanupOptions::default()
+        },
+    );
+    assert_eq!(plan.candidates.len(), 4);
+    // Simulate a file disappearing between planning and execution.
+    fs::remove_file(&gone_file).unwrap();
+
+    let trash_dir = fixture.path().join("trash");
+    fs::create_dir_all(&trash_dir).unwrap();
+    let result = execute_cleanup_with(&workspace, &plan.candidates, |path| {
+        if path == fail_file {
+            return Err("trash unavailable".into());
+        }
+        fs::rename(path, trash_dir.join(path.file_name().unwrap()))
+            .map_err(|error| error.to_string())
+    });
+
+    assert_eq!(result.removed_count, 2);
+    assert_eq!(result.skipped_count, 1);
+    assert_eq!(result.failed_count, 1);
+    assert_eq!(result.reclaimed_bytes, 9);
+    assert!(!done_file.exists());
+    assert!(!wip_file.exists());
+    assert!(trash_dir.join("done.tmp").exists());
+    assert!(trash_dir.join("wip.tmp").exists());
+    assert!(fail_file.exists());
+
+    let by_path = |target: &Path| {
+        result
+            .items
+            .iter()
+            .find(|item| item.path == target)
+            .unwrap()
+    };
+    assert_eq!(by_path(&done_file).status, CleanupItemStatus::Removed);
+    assert_eq!(by_path(&done_file).safety_level, CleanupSafety::Safe);
+    assert_eq!(by_path(&wip_file).status, CleanupItemStatus::Removed);
+    assert_eq!(
+        by_path(&wip_file).safety_level,
+        CleanupSafety::ReviewRequired
+    );
+    assert_eq!(by_path(&gone_file).status, CleanupItemStatus::Skipped);
+    assert_eq!(by_path(&fail_file).status, CleanupItemStatus::Failed);
+    assert_eq!(
+        by_path(&fail_file).error.as_deref(),
+        Some("trash unavailable")
+    );
+
+    let json = serde_json::to_value(&result).unwrap();
+    assert_eq!(json["removed_count"], 2);
+    assert_eq!(json["skipped_count"], 1);
+    assert_eq!(json["failed_count"], 1);
+    assert_eq!(json["reclaimed_bytes"], 9);
+}
+
+#[test]
+fn execute_cleanup_rejects_outside_protected_traversal_and_downgraded_tasks() {
+    let fixture = tempfile::tempdir().unwrap();
+    let trace_root = fixture.path().join("tasks");
+    let repo = fixture.path().join("repo");
+    let task = repo.join("tasks/2026-10-04/task");
+    write(
+        &task,
+        "README.md",
+        "# Task\n- **Date**: 2026-10-04\n- **Status**: completed\n",
+    );
+    let outside = write(fixture.path(), "outside/secret.txt", "keep");
+    let protected = write(&task, "tmp/README.md", "keep");
+    let traversal = repo.join("tmp/../outside/secret.txt");
+    let status_changed = write(&task, "tmp/changed.tmp", "keep");
+    let _ = trace_root;
+
+    let workspace = Workspace {
+        trace_root: Some(repo.join("tasks")),
+        ..Workspace::default()
+    };
+    // Change status to in_progress after planning a Safe candidate.
+    write(
+        &task,
+        "README.md",
+        "# Task\n- **Date**: 2026-10-04\n- **Status**: in_progress\n",
+    );
+
+    let candidates = vec![
+        CleanupCandidate {
+            path: outside.clone(),
+            bytes: 4,
+            safety_level: CleanupSafety::Safe,
+            task_id: None,
+            reason: None,
+        },
+        CleanupCandidate {
+            path: protected.clone(),
+            bytes: 4,
+            safety_level: CleanupSafety::Safe,
+            task_id: Some("trace:2026-10-04/task".into()),
+            reason: None,
+        },
+        CleanupCandidate {
+            path: traversal,
+            bytes: 4,
+            safety_level: CleanupSafety::Safe,
+            task_id: None,
+            reason: None,
+        },
+        CleanupCandidate {
+            path: status_changed.clone(),
+            bytes: 4,
+            safety_level: CleanupSafety::Safe,
+            task_id: Some("trace:2026-10-04/task".into()),
+            reason: None,
+        },
+        CleanupCandidate {
+            path: repo.join("tasks/2026-10-04/missing/tmp/x.tmp"),
+            bytes: 4,
+            safety_level: CleanupSafety::Safe,
+            task_id: Some("trace:2026-10-04/missing".into()),
+            reason: None,
+        },
+    ];
+
+    let mut trash_called = false;
+    let result = execute_cleanup_with(&workspace, &candidates, |_| {
+        trash_called = true;
+        Ok(())
+    });
+    assert!(!trash_called);
+    assert_eq!(result.removed_count, 0);
+    assert_eq!(result.skipped_count, 0);
+    assert_eq!(result.failed_count, 5);
+    assert_eq!(result.reclaimed_bytes, 0);
+    assert!(outside.exists());
+    assert!(protected.exists());
+    assert!(status_changed.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn execute_cleanup_refuses_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("repo");
+    fs::create_dir_all(repo.join("tasks")).unwrap();
+    fs::create_dir_all(repo.join("tmp")).unwrap();
+    let external = write(fixture.path(), "outside/data.txt", "keep");
+    let link = repo.join("tmp/link.txt");
+    symlink(&external, &link).unwrap();
+    let workspace = Workspace {
+        trace_root: Some(repo.join("tasks")),
+        ..Workspace::default()
+    };
+
+    let mut trash_called = false;
+    let result = execute_cleanup_with(
+        &workspace,
+        &[CleanupCandidate {
+            path: link.clone(),
+            bytes: 4,
+            safety_level: CleanupSafety::Safe,
+            task_id: None,
+            reason: None,
+        }],
+        |_| {
+            trash_called = true;
+            Ok(())
+        },
+    );
+    assert!(!trash_called);
+    assert_eq!(result.failed_count, 1);
+    assert!(external.exists());
+    assert!(link.symlink_metadata().is_ok());
+}
+
+#[cfg(windows)]
+#[test]
+fn execute_cleanup_refuses_junctions() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("repo");
+    fs::create_dir_all(repo.join("tasks")).unwrap();
+    fs::create_dir_all(repo.join("tmp")).unwrap();
+    let external_dir = fixture.path().join("outside");
+    let external = write(&external_dir, "data.txt", "keep");
+    let junction = repo.join("tmp/junc");
+    let output = Command::new("cmd")
+        .raw_arg(format!(
+            "/C mklink /J \"{}\" \"{}\"",
+            junction.display(),
+            external_dir.display()
+        ))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "mklink /J failed: {:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let workspace = Workspace {
+        trace_root: Some(repo.join("tasks")),
+        ..Workspace::default()
+    };
+    let mut trash_called = false;
+    let result = execute_cleanup_with(
+        &workspace,
+        &[CleanupCandidate {
+            path: junction.join("data.txt"),
+            bytes: 4,
+            safety_level: CleanupSafety::Safe,
+            task_id: None,
+            reason: None,
+        }],
+        |_| {
+            trash_called = true;
+            Ok(())
+        },
+    );
+    let _ = fs::remove_dir(&junction);
+    assert!(!trash_called);
+    assert_eq!(result.failed_count, 1);
+    assert!(external.exists());
 }

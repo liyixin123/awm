@@ -40,7 +40,8 @@ enum Command {
     Tag(tag::TagArgs),
     /// Update the status of a Task
     Status(status::StatusArgs),
-    /// List reclaimable scratch files in a read-only plan
+    /// List reclaimable scratch files, or move selected candidates to trash with --execute
+    #[command(visible_alias = "cleanup")]
     CleanupPlan(cleanup::CleanupArgs),
 }
 

@@ -69,7 +69,14 @@ pub(crate) fn is_reclaimable_task_path(task: &TaskSummary, path: &Path) -> bool 
         && reclaimable_relative_path(parts.as_path())
 }
 
-fn reclaimable_relative_path(path: &Path) -> bool {
+pub(crate) fn is_global_scratch_path(repo_root: &Path, path: &Path) -> bool {
+    GLOBAL_SCRATCH.into_iter().any(|name| {
+        path.strip_prefix(repo_root.join(name))
+            .is_ok_and(reclaimable_relative_path)
+    })
+}
+
+pub(crate) fn reclaimable_relative_path(path: &Path) -> bool {
     !path.as_os_str().is_empty()
         && path.components().all(|part| match part {
             Component::Normal(name) => reclaimable_name(name),

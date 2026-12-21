@@ -112,7 +112,7 @@ impl Workspace {
         awm_config_path()
     }
 
-    pub(crate) fn repo_root(&self) -> Option<&Path> {
+    pub fn repo_root(&self) -> Option<&Path> {
         let tasks = self.trace_root.as_deref()?;
         let repo = tasks.parent()?;
         fs::symlink_metadata(repo)
