@@ -87,19 +87,41 @@ just release formal --allow-release-edits --execute PREVIEW_ID
 
 正式发版与分发步骤见 [docs/release.md](./docs/release.md)。
 
-### 配置 GUI 的工作区
+### 配置工作区（多工作区）
 
-首次打开桌面端若显示 **Workspace unavailable**，点击列表中的 **Configure Workspace…**（或工具栏右侧的设置按钮）打开 **Workspace Settings** 对话框：
+首次打开桌面端若显示 **Workspace unavailable**，点击列表中的 **Configure Workspace…**（或工具栏右侧的设置按钮 / 工作区下拉选择器 → **Manage Workspaces…**）打开 **Workspace Settings** 对话框：
 
-- **Workspace repository**：`agent-workspace` 仓库路径，须包含 `tasks/`。可手动输入或点击 **Browse…** 选择目录，路径会实时校验。
+- **Configured Workspaces**：查看已配置的工作区列表，点击 **Use** 切换当前生效项，或点击移除按钮删除条目。
+- **Add Workspace**：输入可选别名与 `agent-workspace` 仓库路径（须包含 `tasks/`），可点击 **Browse…** 选择目录，路径会实时校验。点击 **Add** 加入列表，或直接点击 **Save & Reload**（或在路径输入框中按 Enter）保存并立即重新加载。
 
-点击 **Save & Reload**（或在输入框中按 Enter）后，配置会写入 macOS、Linux 的 `~/.config/awm/config.toml`（Windows 为 `%APPDATA%\awm\config.toml`）的 `workspace` 键，保留界面偏好等设置，并立即重新加载：
+配置保存在 macOS、Linux 的 `~/.config/awm/config.toml`（Windows 为 `%APPDATA%\awm\config.toml`），仅管理工作区列表与当前生效项，不会覆写配置文件中的其他无关 TOML 键（当前 AWM 仅持久化工作区配置，不额外保存界面偏好）：
 
 ```toml
-workspace = '/path/to/agent-workspace'
+active_workspace = "work"
+
+[[workspaces]]
+name = "work"
+path = "/path/to/work-workspace"
+
+[[workspaces]]
+name = "personal"
+path = "/path/to/personal-workspace"
 ```
 
-从 AWM 仓库运行 `just run-gui` 时，也可以用 `AGENT_WORKSPACE_REPO` 指定实际的 `agent-workspace` 仓库，或直接编辑上述配置文件。
+旧版单键配置（`workspace` 或 `trace_root`）在读取时会自动兼容为单元素列表并设为当前生效项，下次保存时平稳升级为上述格式并移除旧的 `workspace`、`trace_root`、`data_root` 键。
+
+工具栏的工作区下拉选择器可随时查看当前工作区并切换至其他已配置工作区，切换后任务列表、统计、详情、清理计划与工作流模板会同步刷新。
+
+也可以使用 CLI 管理多个工作区（即使尚未配置任何有效工作区也可运行；均支持 `--json`，别名 `awm workspaces`）：
+
+```sh
+awm workspace list --json
+awm workspace add /path/to/agent-workspace --name work --activate
+awm workspace use work
+awm workspace remove personal
+```
+
+定位优先级保持为：显式参数 `--workspace <path>` > 环境变量（`AGENT_WORKSPACE_REPO` / `AWM_WORKSPACE` / `AWM_TRACE_ROOT`）> 配置文件中的 `active_workspace` > 当前目录自动发现（含 `tasks/` 与 `workflows/`）。从 AWM 仓库运行 `just run-gui` 时，也可以用上述环境变量临时覆盖配置而不改动配置文件。
 
 GUI 读取仓库中的 `tasks/YYYY-MM-DD/<任务名>/`，默认显示当前月。可用 **All Tasks** 查看其他月份。路径查找顺序见 [V1 数据源与路径定位](./docs/v1-design.md#2-数据源与路径定位)。
 

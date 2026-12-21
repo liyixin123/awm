@@ -3,8 +3,8 @@ use std::{collections::HashMap, ops::Range, sync::Arc, time::Duration};
 use awm_core::{
     scan_workspace, task_cleanup_plan, update_task_body, update_task_status, update_task_tags,
     workspace_stats, CleanupCandidate, CleanupOptions, MetadataEditError, Month, ScanResult,
-    TagEditOp, TagGroupStats, TaskFilter, TaskStatus, TaskSummary, Workspace, WorkspaceError,
-    WorkspaceOptions,
+    TagEditOp, TagGroupStats, TaskFilter, TaskStatus, TaskSummary, Workspace, WorkspaceConfig,
+    WorkspaceError, WorkspaceOptions,
 };
 use chrono::{Local, NaiveDate};
 use gpui::{
@@ -34,7 +34,7 @@ use crate::{
     shell::Shell,
     tag_ui::task_row_tags,
     workflows_view::{load_workflow_templates, run_instantiate_job, WorkflowsViewState},
-    workspace_dialog::WorkspaceDialog,
+    workspace_dialog::{persist_active_workspace, WorkspaceDialog},
 };
 
 mod tags;
@@ -48,6 +48,8 @@ struct WorkspaceSnapshot {
     scan: ScanResult,
     reclaimable_by_task: HashMap<String, u64>,
     tag_catalog: Vec<TagGroupStats>,
+    config: WorkspaceConfig,
+    env_override: Option<(&'static str, std::path::PathBuf)>,
 }
 
 enum TaskEdit {
@@ -133,6 +135,8 @@ pub struct WorkspaceView {
     editing_task: bool,
     status_edit_notice: StatusEditNoticeState,
     tag_catalog: Vec<TagGroupStats>,
+    workspace_config: WorkspaceConfig,
+    env_override: Option<(&'static str, std::path::PathBuf)>,
     workspace: Option<Arc<Workspace>>,
     load_error: Option<String>,
     loading: bool,
@@ -185,6 +189,11 @@ impl WorkspaceView {
             editing_task: false,
             status_edit_notice: StatusEditNoticeState::new(),
             tag_catalog: Vec::new(),
+            workspace_config: Workspace::config_path()
+                .as_deref()
+                .and_then(|path| WorkspaceConfig::load(path).ok())
+                .unwrap_or_default(),
+            env_override: Workspace::env_override(),
             workspace: None,
             load_error: None,
             loading: false,
@@ -372,6 +381,8 @@ impl WorkspaceView {
     fn publish_snapshot(&mut self, snapshot: WorkspaceSnapshot, cx: &mut Context<Self>) {
         self.workspace = Some(snapshot.workspace);
         self.tag_catalog = snapshot.tag_catalog;
+        self.workspace_config = snapshot.config;
+        self.env_override = snapshot.env_override;
         self.shell
             .replace_scan(snapshot.scan, snapshot.reclaimable_by_task);
         self.update_detail(true, cx);
@@ -379,6 +390,41 @@ impl WorkspaceView {
         self.refresh_cleanup_plan(cx);
         self.reload_workflows_if_open(cx);
         self.load_error = None;
+    }
+
+    pub(crate) fn switch_workspace(&mut self, name: String, cx: &mut Context<Self>) {
+        match persist_active_workspace(Workspace::config_path().as_deref(), &name) {
+            Ok(config) => {
+                self.workspace_config = config;
+                self.cleanup.dismiss_result();
+                self.workflows.dismiss_feedback();
+                self.refresh(true, cx);
+            }
+            Err(error) => {
+                self.load_error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    fn switcher_label(&self) -> String {
+        if let Some((_, path)) = &self.env_override {
+            let name = path
+                .file_name()
+                .and_then(|part| part.to_str())
+                .filter(|part| !part.is_empty())
+                .unwrap_or("env");
+            return format!("{name} (env)");
+        }
+        if let Some(entry) = self.workspace_config.active_entry() {
+            return entry.name.clone();
+        }
+        if let Some(root) = self.workspace.as_ref().and_then(|ws| ws.repo_root()) {
+            if let Some(name) = root.file_name().and_then(|part| part.to_str()) {
+                return name.to_owned();
+            }
+        }
+        "Workspace".into()
     }
 
     fn update_filter(&mut self, update: impl FnOnce(&mut TaskFilter), cx: &mut Context<Self>) {
@@ -513,6 +559,7 @@ impl WorkspaceView {
                     })
                     .on_click(cx.listener(|view, _, _, cx| view.refresh(true, cx))),
             )
+            .child(self.workspace_switcher(cx))
             .child(self.workspace_button(cx))
     }
 
@@ -854,6 +901,50 @@ impl WorkspaceView {
 
     fn workflows_pane(&self, cx: &mut Context<Self>) -> AnyElement {
         self.workflows.render_pane(self.workspace.as_deref(), cx)
+    }
+
+    fn workspace_switcher(&self, cx: &Context<Self>) -> impl gpui::IntoElement {
+        let label = self.switcher_label();
+        let entries = self.workspace_config.list().to_vec();
+        let active_name = self.workspace_config.active_workspace.clone();
+        let env_override = self.env_override.clone();
+        let view = cx.weak_entity();
+        dropdown("workspace-switcher", label).dropdown_menu(move |mut menu, _, _| {
+            if let Some((var, path)) = &env_override {
+                menu = menu.item(
+                    PopupMenuItem::new(format!("Override: {var} ({})", path.display()))
+                        .disabled(true),
+                );
+                menu = menu.separator();
+            }
+            if entries.is_empty() {
+                menu = menu.item(PopupMenuItem::new("No configured workspaces").disabled(true));
+            } else {
+                for entry in &entries {
+                    let is_active = active_name.as_deref() == Some(entry.name.as_str());
+                    let target = entry.name.clone();
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(entry.name.clone())
+                            .checked(is_active)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |view, cx| {
+                                    view.switch_workspace(target.clone(), cx);
+                                });
+                            }),
+                    );
+                }
+            }
+            menu = menu.separator();
+            let manage_view = view.clone();
+            menu.item(
+                PopupMenuItem::new("Manage Workspaces…").on_click(move |_, window, cx| {
+                    let _ = manage_view.update(cx, |view, cx| {
+                        view.open_workspace_dialog(window, cx);
+                    });
+                }),
+            )
+        })
     }
 
     fn workspace_button(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
@@ -1358,6 +1449,11 @@ fn scan_snapshot(workspace: Arc<Workspace>) -> WorkspaceSnapshot {
             *bytes = bytes.saturating_add(candidate.bytes);
         }
     }
+    let config = Workspace::config_path()
+        .as_deref()
+        .and_then(|path| WorkspaceConfig::load(path).ok())
+        .unwrap_or_default();
+    let env_override = Workspace::env_override();
     scan.warnings.extend(workspace.warnings.iter().cloned());
     scan.warnings.extend(cleanup.warnings);
     scan.warnings.sort();
@@ -1367,6 +1463,8 @@ fn scan_snapshot(workspace: Arc<Workspace>) -> WorkspaceSnapshot {
         scan,
         reclaimable_by_task,
         tag_catalog,
+        config,
+        env_override,
     }
 }
 

@@ -9,7 +9,10 @@
 
 mod workspace;
 
-pub use workspace::{Workspace, WorkspaceConfig, WorkspaceError, WorkspaceOptions};
+pub use workspace::{
+    validate_workspace_path, Workspace, WorkspaceConfig, WorkspaceEntry, WorkspaceError,
+    WorkspaceOptions,
+};
 
 mod body_edit;
 mod cleanup;

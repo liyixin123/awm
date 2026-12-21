@@ -4,6 +4,7 @@ mod stats;
 mod status;
 mod tag;
 mod workflows;
+mod workspace_cmd;
 
 use awm_core::{
     scan_workspace, Month, TagMatchMode, TaskFilter, TaskResolveError, TaskStatus, Workspace,
@@ -46,6 +47,9 @@ enum Command {
     CleanupPlan(cleanup::CleanupArgs),
     /// List and instantiate reusable workflow templates under workflows/
     Workflows(workflows::WorkflowsArgs),
+    /// List, add, switch, or remove configured workspaces
+    #[command(visible_alias = "workspaces")]
+    Workspace(workspace_cmd::WorkspaceArgs),
 }
 
 #[derive(Args)]
@@ -162,6 +166,9 @@ fn task_resolve_error(target: &str, error: TaskResolveError) -> WorkspaceError {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Command::Workspace(args) = cli.command {
+        return workspace_cmd::run(cli.workspace, cli.json, args);
+    }
     let workspace = match Workspace::discover(&WorkspaceOptions {
         workspace: cli.workspace,
     }) {
@@ -178,6 +185,7 @@ fn main() -> ExitCode {
         Command::Status(args) => status::run(&workspace, cli.json, args),
         Command::CleanupPlan(args) => cleanup::run(&workspace, cli.json, args),
         Command::Workflows(args) => workflows::run(&workspace, cli.json, args),
+        Command::Workspace(_) => unreachable!("handled before workspace discovery"),
     }
 }
 

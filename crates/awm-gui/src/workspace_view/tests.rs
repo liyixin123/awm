@@ -714,3 +714,84 @@ fn saving_body_refreshes_title_summary_and_search_while_preserving_frontmatter()
         broken_contents
     );
 }
+
+#[test]
+fn switching_workspaces_refreshes_tasks_stats_detail_cleanup_and_workflows() {
+    use crate::cleanup_view::build_cleanup_overview;
+    use crate::workflows_view::load_workflow_templates;
+    use awm_core::{workspace_stats, WorkspaceConfig};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let ws_a = fixture.path().join("ws-a");
+    let ws_b = fixture.path().join("ws-b");
+    let config_path = fixture.path().join("config.toml");
+
+    // Workspace A: 1 completed task with tag "alpha", 1 tmp file, 1 workflow template "wf-a".
+    write_file(
+        &ws_a,
+        "tasks/2026-11-10/shared/README.md",
+        "---\ndate: 2026-11-10\nstatus: completed\ntags: [alpha]\n---\n# Alpha Title\n",
+    );
+    write_file(&ws_a, "tasks/2026-11-10/shared/tmp/a.tmp", "12345");
+    write_file(&ws_a, "workflows/wf-a/workflow.md", "# Workflow A\n");
+
+    // Workspace B: 1 pending task with same ID but different title & tag "beta", 2 tmp files, 1 template "wf-b".
+    write_file(
+        &ws_b,
+        "tasks/2026-11-10/shared/README.md",
+        "---\ndate: 2026-11-10\nstatus: pending\ntags: [beta]\n---\n# Beta Title\n",
+    );
+    write_file(&ws_b, "tasks/2026-11-10/shared/tmp/b.tmp", "1234567");
+    write_file(&ws_b, "workflows/wf-b/workflow.md", "# Workflow B\n");
+
+    let mut config = WorkspaceConfig::default();
+    config.add(Some("alpha-ws"), ws_a.clone(), true).unwrap();
+    config.add(Some("beta-ws"), ws_b.clone(), false).unwrap();
+    config.save(&config_path).unwrap();
+
+    let mut shell = Shell::new("2026-11".parse().unwrap());
+    let snap_a = load_workspace(&WorkspaceOptions {
+        workspace: Some(ws_a),
+    })
+    .unwrap();
+    shell.replace_scan(snap_a.scan, snap_a.reclaimable_by_task);
+    shell.select("trace:2026-11-10/shared");
+    assert_eq!(shell.selected().unwrap().title, "Alpha Title");
+    let stats_a = workspace_stats(&snap_a.workspace, shell.visible_tasks()).stats;
+    assert_eq!(stats_a.by_tag[0].tag, "alpha");
+    let cleanup_a = build_cleanup_overview(
+        &snap_a.workspace,
+        &shell.visible_tasks().cloned().collect::<Vec<_>>(),
+        shell.total_task_count(),
+    );
+    assert_eq!(cleanup_a.total_summary.safe_bytes, 5);
+    assert_eq!(
+        load_workflow_templates(&snap_a.workspace).templates[0].id,
+        "wf-a"
+    );
+
+    // Persist switching to beta-ws and reload snapshot.
+    let updated_cfg =
+        crate::workspace_dialog::persist_active_workspace(Some(&config_path), "beta-ws").unwrap();
+    assert_eq!(updated_cfg.active_workspace.as_deref(), Some("beta-ws"));
+    let snap_b = load_workspace(&WorkspaceOptions {
+        workspace: updated_cfg.active_path().map(Path::to_path_buf),
+    })
+    .unwrap();
+    shell.replace_scan(snap_b.scan, snap_b.reclaimable_by_task);
+    assert_eq!(shell.selected().unwrap().title, "Beta Title");
+    assert_eq!(shell.selected().unwrap().tags, ["beta"]);
+    let stats_b = workspace_stats(&snap_b.workspace, shell.visible_tasks()).stats;
+    assert_eq!(stats_b.by_tag[0].tag, "beta");
+    let cleanup_b = build_cleanup_overview(
+        &snap_b.workspace,
+        &shell.visible_tasks().cloned().collect::<Vec<_>>(),
+        shell.total_task_count(),
+    );
+    assert_eq!(cleanup_b.total_summary.safe_bytes, 0);
+    assert_eq!(cleanup_b.total_summary.review_required_bytes, 7);
+    assert_eq!(
+        load_workflow_templates(&snap_b.workspace).templates[0].id,
+        "wf-b"
+    );
+}
