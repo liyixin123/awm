@@ -73,6 +73,8 @@ pub struct TaskSummary {
     pub status: TaskStatus,
     pub summary: Option<String>,
     pub tags: Vec<String>,
+    #[serde(skip)]
+    pub readme_body: String,
     pub trace_dir: PathBuf,
     pub final_count: usize,
     pub raw_bytes: u64,

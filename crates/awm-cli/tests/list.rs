@@ -266,3 +266,54 @@ fn list_composes_all_filters_in_json_and_the_human_readable_table() {
     assert_eq!(tasks[0]["id"], "trace:2026-10-08/matching");
     assert_eq!(tasks[1]["id"], "trace:2026-10-02/unknown");
 }
+
+#[test]
+fn list_query_matches_readme_body_case_insensitively_without_leaking_body_or_frontmatter() {
+    let fixture = fixture();
+    let cwd = fixture.path().join("cwd");
+    fs::create_dir(cwd.join("workflows")).unwrap();
+
+    let body_match = cwd.join("tasks/2026-10-08/body-only");
+    fs::create_dir_all(&body_match).unwrap();
+    fs::write(
+        body_match.join("README.md"),
+        "---\ntitle: Neutral Task\ndate: 2026-10-08\nstatus: pending\ncustom_note: SecretFmValue\n---\n# Neutral Task\n\n## Details\nInvestigated DeepBodyMarker during triage.\n",
+    )
+    .unwrap();
+    fs::write(body_match.join("notes.txt"), "AttachmentOnlyToken").unwrap();
+
+    let other = cwd.join("tasks/2026-10-09/other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(
+        other.join("README.md"),
+        "---\ntitle: Another Task\ndate: 2026-10-09\nstatus: pending\n---\n# Another Task\n\nNothing relevant here.\n",
+    )
+    .unwrap();
+
+    // Case-insensitive match on body-only keyword.
+    let output = awm(fixture.path())
+        .args(["list", "--query", "deepBODYmarker", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let tasks = envelope["data"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["id"], "trace:2026-10-08/body-only");
+    assert!(tasks[0].get("readme_body").is_none());
+
+    // Frontmatter-only custom field and attachment content must not match.
+    for query in ["secretfmvalue", "attachmentonlytoken"] {
+        let output = awm(fixture.path())
+            .args(["list", "--query", query, "--json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{query}");
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(envelope["data"], serde_json::json!([]), "{query}");
+    }
+}

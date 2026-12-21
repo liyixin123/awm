@@ -11,6 +11,7 @@ fn task(status: TaskStatus, bytes: (u64, u64, u64)) -> TaskSummary {
         status,
         summary: None,
         tags: Vec::new(),
+        readme_body: String::new(),
         trace_dir: Default::default(),
         final_count: 1,
         raw_bytes: bytes.1,

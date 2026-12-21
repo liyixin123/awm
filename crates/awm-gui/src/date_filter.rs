@@ -429,6 +429,7 @@ mod tests {
             status: TaskStatus::Completed,
             summary: None,
             tags: Vec::new(),
+            readme_body: String::new(),
             trace_dir: Default::default(),
             final_count: 0,
             raw_bytes: 0,

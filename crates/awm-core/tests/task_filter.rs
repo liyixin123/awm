@@ -11,6 +11,7 @@ fn sample_task() -> TaskSummary {
         status: TaskStatus::Completed,
         summary: Some("Measurements are ready".into()),
         tags: vec!["release".into()],
+        readme_body: String::new(),
         trace_dir: "tasks/2026-02-28/launch".into(),
         final_count: 1,
         raw_bytes: 100,
@@ -50,15 +51,67 @@ fn accepts_any_selected_canonical_status() {
 }
 
 #[test]
-fn searches_title_summary_and_tags() {
-    let task = sample_task();
+fn searches_title_summary_tags_and_readme_body() {
+    let mut task = sample_task();
+    task.readme_body = "Detailed Benchmark notes for Café Pipeline.".into();
     let mut filter = TaskFilter::default();
-    for query in ["CAFÉ", "Ready", "rELEASE"] {
+    for query in ["CAFÉ", "Ready", "rELEASE", "benchmark", "PIPELINE"] {
         filter.query = Some(query.into());
         assert!(filter.matches(&task), "{query}");
     }
     filter.query = Some("missing".into());
     assert!(!filter.matches(&task));
+
+    // Ensure a query matching only the README body still matches.
+    let mut body_only = sample_task();
+    body_only.title = "Unrelated".into();
+    body_only.summary = None;
+    body_only.tags.clear();
+    body_only.readme_body = "Contains UniqueNeedleToken in body".into();
+    filter.query = Some("uniqueneedletoken".into());
+    assert!(filter.matches(&body_only));
+
+    // Verify `readme_body` is excluded from JSON serialization.
+    let json = serde_json::to_value(&body_only).unwrap();
+    assert!(json.get("readme_body").is_none());
+}
+
+#[test]
+fn scan_excludes_yaml_frontmatter_from_readme_body_search() {
+    use awm_core::{scan_workspace, Workspace, WorkspaceOptions};
+    use std::fs;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let task_dir = fixture.path().join("tasks/2026-11-10/fm-test");
+    fs::create_dir_all(&task_dir).unwrap();
+    fs::write(
+        task_dir.join("README.md"),
+        "---\ntitle: Plain Title\ndate: 2026-11-10\nstatus: pending\nnotes: FrontmatterSecretOnly\n---\n# Plain Title\n\nBody contains BodyNeedleToken only.\n",
+    )
+    .unwrap();
+    fs::write(task_dir.join("attachment.txt"), "AttachmentSecretOnly").unwrap();
+
+    let workspace = Workspace::discover(&WorkspaceOptions {
+        workspace: Some(fixture.path().to_path_buf()),
+    })
+    .unwrap();
+    let scan = scan_workspace(&workspace);
+    assert_eq!(scan.tasks.len(), 1);
+    let task = &scan.tasks[0];
+    assert!(!task.readme_body.contains("FrontmatterSecretOnly"));
+    assert!(task.readme_body.contains("BodyNeedleToken"));
+
+    let mut filter = TaskFilter {
+        query: Some("bodyneedletoken".into()),
+        ..TaskFilter::default()
+    };
+    assert!(filter.matches(task));
+
+    filter.query = Some("frontmattersecretonly".into());
+    assert!(!filter.matches(task));
+
+    filter.query = Some("attachmentsecretonly".into());
+    assert!(!filter.matches(task));
 }
 
 fn date(year: i32, month: u32, day: u32) -> NaiveDate {

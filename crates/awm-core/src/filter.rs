@@ -41,6 +41,7 @@ impl TaskFilter {
                     .into_iter()
                     .flatten()
                     .chain(task.tags.iter().map(String::as_str))
+                    .chain((!task.readme_body.is_empty()).then_some(task.readme_body.as_str()))
                     .any(|field| field.to_lowercase().contains(&query))
             })
     }

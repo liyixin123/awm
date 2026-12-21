@@ -625,3 +625,28 @@ fn saving_status_refreshes_selection_filtered_stats_and_reclaimable_bytes() {
     assert_eq!(shell.reclaimable_bytes(), 0);
     assert!(trace.join("tmp/draft.txt").is_file());
 }
+
+#[test]
+fn query_matches_readme_body_without_frontmatter_or_attachments() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let options = workspace_options(root);
+    let trace = root.join("workspace/tasks/2026-11-23/body-search");
+    write_file(
+        &trace,
+        "README.md",
+        "---\ndate: 2026-11-23\nstatus: pending\nnotes: FrontmatterOnly\n---\n# Plain Title\n\nBody contains GuiBodyNeedle.\n",
+    );
+    write_file(&trace, "attachment.txt", "AttachmentOnly");
+
+    let mut shell = Shell::new("2026-11".parse().unwrap());
+    reload(&mut shell, &options);
+    shell.update_filter(|filter| filter.query = Some("guibodyneedle".into()));
+    assert_eq!(shell.task_count(), 1);
+
+    shell.update_filter(|filter| filter.query = Some("frontmatteronly".into()));
+    assert_eq!(shell.task_count(), 0);
+
+    shell.update_filter(|filter| filter.query = Some("attachmentonly".into()));
+    assert_eq!(shell.task_count(), 0);
+}

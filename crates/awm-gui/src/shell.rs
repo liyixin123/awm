@@ -486,6 +486,7 @@ mod tests {
             status: TaskStatus::Pending,
             summary: None,
             tags: Vec::new(),
+            readme_body: String::new(),
             trace_dir: Default::default(),
             final_count: 0,
             raw_bytes: 0,

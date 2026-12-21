@@ -51,6 +51,7 @@ fn scan_trace(path: &Path, date: &str, name: &str) -> TaskSummary {
         status: TaskStatus::Unknown(String::new()),
         summary: None,
         tags: Vec::new(),
+        readme_body: String::new(),
         trace_dir: path.to_owned(),
         final_count: 0,
         raw_bytes: 0,
@@ -138,6 +139,7 @@ fn parse_readme(contents: &str, task: &mut TaskSummary) {
         }
         Frontmatter::Absent => contents,
     };
+    task.readme_body = body.to_owned();
 
     for line in markdown_lines(body) {
         if let Some((level, title)) = heading(line) {
