@@ -33,6 +33,7 @@ use crate::{
     detail_view::DetailView,
     shell::Shell,
     tag_ui::task_row_tags,
+    workflows_view::{load_workflow_templates, run_instantiate_job, WorkflowsViewState},
     workspace_dialog::WorkspaceDialog,
 };
 
@@ -127,6 +128,7 @@ pub struct WorkspaceView {
     date_menu: DateFilterMenu,
     detail: Entity<DetailView>,
     cleanup: CleanupViewState,
+    workflows: WorkflowsViewState,
     tags: tags::TagPanels,
     editing_task: bool,
     status_edit_notice: StatusEditNoticeState,
@@ -178,6 +180,7 @@ impl WorkspaceView {
             date_menu: DateFilterMenu::new(current_month),
             detail: cx.new(|cx| DetailView::new(workspace_view, window, cx)),
             cleanup: CleanupViewState::new(),
+            workflows: WorkflowsViewState::new(),
             tags: tags::TagPanels::new(window, cx),
             editing_task: false,
             status_edit_notice: StatusEditNoticeState::new(),
@@ -203,6 +206,7 @@ impl WorkspaceView {
         if self.loading
             || self.editing_task
             || self.cleanup.is_executing()
+            || self.workflows.is_instantiating()
             || self.detail.read(cx).is_editing_body()
         {
             self.refresh_queued = true;
@@ -373,6 +377,7 @@ impl WorkspaceView {
         self.update_detail(true, cx);
         self.refresh_tag_stats(cx);
         self.refresh_cleanup_plan(cx);
+        self.reload_workflows_if_open(cx);
         self.load_error = None;
     }
 
@@ -488,6 +493,7 @@ impl WorkspaceView {
             )
             .child(has_tmp)
             .child(self.stats_popover(cx))
+            .child(self.workflows_button(cx))
             .child(self.cleanup_button(cx))
             .child(
                 Button::new("refresh")
@@ -515,9 +521,136 @@ impl WorkspaceView {
             self.cleanup.close();
             cx.notify();
         } else {
+            self.workflows.close();
             self.cleanup.open();
             self.refresh_cleanup_plan(cx);
         }
+    }
+
+    pub(crate) fn toggle_workflows_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workflows.is_open() {
+            self.workflows.close();
+            cx.notify();
+        } else {
+            self.cleanup.close();
+            self.workflows.open();
+            self.refresh_workflows_panel(window, cx);
+        }
+    }
+
+    pub(crate) fn close_workflows_panel(&mut self, cx: &mut Context<Self>) {
+        if self.workflows.is_open() {
+            self.workflows.close();
+            cx.notify();
+        }
+    }
+
+    fn reload_workflows_if_open(&mut self, cx: &mut Context<Self>) {
+        if !self.workflows.is_open() {
+            return;
+        }
+        let Some(workspace) = self.workspace.clone() else {
+            self.workflows.clear_data();
+            cx.notify();
+            return;
+        };
+        let job = cx
+            .background_executor()
+            .spawn(async move { load_workflow_templates(&workspace) });
+        let task = cx.spawn(async move |view, cx| {
+            let scan = job.await;
+            let _ = view.update(cx, |view, cx| {
+                view.workflows.finish_loading(scan);
+                cx.notify();
+            });
+        });
+        self.workflows.set_loading(task);
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_workflows_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.workflows.is_open() {
+            return;
+        }
+        let Some(workspace) = self.workspace.clone() else {
+            self.workflows.clear_data();
+            cx.notify();
+            return;
+        };
+        let job = cx
+            .background_executor()
+            .spawn(async move { load_workflow_templates(&workspace) });
+        let task = cx.spawn_in(window, async move |view, cx| {
+            let scan = job.await;
+            let _ = cx.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    view.workflows.finish_loading(scan);
+                    view.workflows.ensure_form(window, cx);
+                    cx.notify();
+                })
+            });
+        });
+        self.workflows.set_loading(task);
+        cx.notify();
+    }
+
+    pub(crate) fn select_workflow_template(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workflows.select_template(id, window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn dismiss_workflow_feedback(&mut self, cx: &mut Context<Self>) {
+        self.workflows.dismiss_feedback();
+        cx.notify();
+    }
+
+    pub(crate) fn submit_workflow_instantiate(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workflows.is_instantiating() || self.loading {
+            return;
+        }
+        let Some(workspace) = self.workspace.clone() else {
+            self.workflows
+                .set_error("Workspace repository is unavailable.".into());
+            cx.notify();
+            return;
+        };
+        let Some(input) = self.workflows.read_form_input(cx) else {
+            self.workflows
+                .set_error("Select a workflow template first.".into());
+            cx.notify();
+            return;
+        };
+        self.workflows.begin_instantiate();
+        cx.notify();
+
+        let job = cx
+            .background_executor()
+            .spawn(async move { run_instantiate_job(workspace, input) });
+        cx.spawn_in(window, async move |view, cx| {
+            let (result, scan) = job.await;
+            let _ = cx.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    if view.workflows.finish_instantiate(result) {
+                        view.workflows.finish_loading(scan);
+                        view.workflows.ensure_form(window, cx);
+                    }
+                    if std::mem::take(&mut view.refresh_queued) {
+                        view.refresh(false, cx);
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn close_cleanup_plan(&mut self, cx: &mut Context<Self>) {
@@ -710,9 +843,17 @@ impl WorkspaceView {
         self.cleanup.render_button(cx)
     }
 
+    fn workflows_button(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        self.workflows.render_button(cx)
+    }
+
     fn cleanup_pane(&self, cx: &mut Context<Self>) -> AnyElement {
         self.cleanup
             .render_pane(self.workspace.as_deref(), self.can_edit_task(), cx)
+    }
+
+    fn workflows_pane(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.workflows.render_pane(self.workspace.as_deref(), cx)
     }
 
     fn workspace_button(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
@@ -1137,7 +1278,10 @@ impl WorkspaceView {
 }
 
 impl Render for WorkspaceView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        if self.workflows.is_open() {
+            self.workflows.ensure_form(window, cx);
+        }
         v_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -1150,6 +1294,8 @@ impl Render for WorkspaceView {
             .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(
                 if self.cleanup.is_open() {
                     self.cleanup_pane(cx)
+                } else if self.workflows.is_open() {
+                    self.workflows_pane(cx)
                 } else {
                     h_resizable("workspace-split")
                         .child(

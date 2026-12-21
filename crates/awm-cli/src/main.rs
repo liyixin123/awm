@@ -3,6 +3,7 @@ mod show;
 mod stats;
 mod status;
 mod tag;
+mod workflows;
 
 use awm_core::{
     scan_workspace, Month, TagMatchMode, TaskFilter, TaskResolveError, TaskStatus, Workspace,
@@ -43,6 +44,8 @@ enum Command {
     /// List reclaimable scratch files, or move selected candidates to trash with --execute
     #[command(visible_alias = "cleanup")]
     CleanupPlan(cleanup::CleanupArgs),
+    /// List and instantiate reusable workflow templates under workflows/
+    Workflows(workflows::WorkflowsArgs),
 }
 
 #[derive(Args)]
@@ -174,6 +177,7 @@ fn main() -> ExitCode {
         Command::Tag(args) => tag::run(&workspace, cli.json, args),
         Command::Status(args) => status::run(&workspace, cli.json, args),
         Command::CleanupPlan(args) => cleanup::run(&workspace, cli.json, args),
+        Command::Workflows(args) => workflows::run(&workspace, cli.json, args),
     }
 }
 

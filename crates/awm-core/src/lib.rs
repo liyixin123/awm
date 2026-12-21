@@ -55,3 +55,10 @@ pub use stats::{
     workspace_stats, GlobalScratch, StatsResult, TagGroupStats, TagStat, TaskBytes,
     TaskStatusCounts, WorkspaceStats,
 };
+
+mod workflows;
+pub use workflows::{
+    instantiate_workflow_template, list_workflow_templates, scan_workflow_templates,
+    validate_workflow_id, InstantiateWorkflowOptions, InstantiateWorkflowResult,
+    WorkflowScanResult, WorkflowTemplate, WorkflowTemplateError,
+};
