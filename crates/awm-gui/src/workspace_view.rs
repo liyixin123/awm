@@ -2,8 +2,9 @@ use std::{collections::HashMap, ops::Range, sync::Arc, time::Duration};
 
 use awm_core::{
     scan_workspace, task_cleanup_plan, update_task_status, update_task_tags, workspace_stats,
-    CleanupOptions, MetadataEditError, Month, ScanResult, TagEditOp, TagGroupStats, TaskFilter,
-    TaskStatus, TaskSummary, Workspace, WorkspaceError, WorkspaceOptions,
+    CleanupCandidate, CleanupOptions, MetadataEditError, Month, ScanResult, TagEditOp,
+    TagGroupStats, TaskFilter, TaskStatus, TaskSummary, Workspace, WorkspaceError,
+    WorkspaceOptions,
 };
 use chrono::{Local, NaiveDate};
 use gpui::{
@@ -24,7 +25,10 @@ use gpui_component::{
 };
 
 use crate::{
-    cleanup_view::{build_cleanup_overview, CleanupViewState},
+    cleanup_view::{
+        build_cleanup_overview, execute_cleanup_candidates, render_confirmation_dialog,
+        CleanupViewState,
+    },
     date_filter::{date_trigger_label, DateFilterMenu, DateMenuMode, MonthStep},
     detail_view::DetailView,
     shell::Shell,
@@ -195,7 +199,7 @@ impl WorkspaceView {
     fn refresh(&mut self, manual: bool, cx: &mut Context<Self>) {
         self.manual_refresh |= manual;
         cx.notify();
-        if self.loading || self.editing_task {
+        if self.loading || self.editing_task || self.cleanup.is_executing() {
             self.refresh_queued = true;
             return;
         }
@@ -226,7 +230,10 @@ impl WorkspaceView {
     }
 
     pub(crate) fn can_edit_task(&self) -> bool {
-        self.workspace.is_some() && !self.loading && !self.editing_task
+        self.workspace.is_some()
+            && !self.loading
+            && !self.editing_task
+            && !self.cleanup.is_executing()
     }
 
     pub(crate) fn edit_task_status(
@@ -520,12 +527,167 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    pub(crate) fn set_cleanup_item_selected(
+        &mut self,
+        path: std::path::PathBuf,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cleanup.is_executing() {
+            return;
+        }
+        self.cleanup.set_item_selected(path, selected);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_cleanup_group(&mut self, group_id: &str, cx: &mut Context<Self>) {
+        if self.cleanup.is_executing() {
+            return;
+        }
+        self.cleanup.toggle_group(group_id);
+        cx.notify();
+    }
+
+    pub(crate) fn select_safe_cleanup(&mut self, cx: &mut Context<Self>) {
+        if self.cleanup.is_executing() {
+            return;
+        }
+        self.cleanup.select_safe();
+        cx.notify();
+    }
+
+    pub(crate) fn select_all_cleanup(&mut self, cx: &mut Context<Self>) {
+        if self.cleanup.is_executing() {
+            return;
+        }
+        self.cleanup.select_all();
+        cx.notify();
+    }
+
+    pub(crate) fn clear_cleanup_selection(&mut self, cx: &mut Context<Self>) {
+        if self.cleanup.is_executing() {
+            return;
+        }
+        self.cleanup.clear_selection();
+        cx.notify();
+    }
+
+    pub(crate) fn dismiss_cleanup_result(&mut self, cx: &mut Context<Self>) {
+        self.cleanup.dismiss_result();
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_cleanup_execution(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_edit_task() {
+            return;
+        }
+        let mut summary = self.cleanup.confirmation_summary();
+        if summary.is_empty() {
+            return;
+        }
+        let view = cx.weak_entity();
+        let confirmed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let candidates = Arc::new(std::mem::take(&mut summary.candidates));
+        let has_risky = summary.has_review_required();
+        let action_label = if summary.total_count == 1 {
+            "Move 1 item to Recycle Bin".to_string()
+        } else {
+            format!("Move {} items to Recycle Bin", summary.total_count)
+        };
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let ok_view = view.clone();
+            let ok_confirmed = confirmed.clone();
+            let ok_candidates = candidates.clone();
+            let btn_view = view.clone();
+            let btn_confirmed = confirmed.clone();
+            let btn_candidates = candidates.clone();
+            let trigger_execute = |view: &gpui::WeakEntity<WorkspaceView>,
+                                   confirmed: &std::cell::Cell<bool>,
+                                   candidates: &Arc<Vec<CleanupCandidate>>,
+                                   cx: &mut App| {
+                if !confirmed.replace(true) {
+                    let _ = view.update(cx, |view, cx| {
+                        view.start_cleanup_execution(candidates.clone(), cx);
+                    });
+                }
+            };
+            dialog
+                .title("Confirm Cleanup")
+                .w(px(560.))
+                .child(render_confirmation_dialog(&summary, cx))
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("cleanup-confirm-cancel")
+                                .label("Cancel")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("cleanup-confirm-execute")
+                                .when(has_risky, |button| button.danger())
+                                .when(!has_risky, |button| button.primary())
+                                .label(action_label.clone())
+                                .on_click(move |_, window, cx| {
+                                    trigger_execute(&btn_view, &btn_confirmed, &btn_candidates, cx);
+                                    window.close_dialog(cx);
+                                }),
+                        ),
+                )
+                .on_ok(move |_, _, cx| {
+                    trigger_execute(&ok_view, &ok_confirmed, &ok_candidates, cx);
+                    true
+                })
+        });
+    }
+
+    pub(crate) fn start_cleanup_execution(
+        &mut self,
+        candidates: Arc<Vec<CleanupCandidate>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.can_edit_task() || candidates.is_empty() {
+            return false;
+        }
+        let Some(workspace) = self.workspace.clone() else {
+            return false;
+        };
+        self.cleanup.begin_execution();
+        cx.notify();
+
+        let job = cx.background_executor().spawn(async move {
+            let result = execute_cleanup_candidates(&workspace, &candidates);
+            let snapshot = scan_snapshot(workspace);
+            (result, snapshot)
+        });
+        cx.spawn(async move |view, cx| {
+            let (result, snapshot) = job.await;
+            let _ = view.update(cx, |view, cx| {
+                view.cleanup.finish_execution(result);
+                view.publish_snapshot(snapshot, cx);
+                if std::mem::take(&mut view.refresh_queued) {
+                    view.refresh(false, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
     fn cleanup_button(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         self.cleanup.render_button(cx)
     }
 
     fn cleanup_pane(&self, cx: &mut Context<Self>) -> AnyElement {
-        self.cleanup.render_pane(self.workspace.is_some(), cx)
+        self.cleanup
+            .render_pane(self.workspace.as_deref(), self.can_edit_task(), cx)
     }
 
     fn workspace_button(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {

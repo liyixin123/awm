@@ -1,18 +1,20 @@
-//! Read-only Workspace-level Cleanup Plan overview.
+//! Workspace-level Cleanup Plan overview with selection and recoverable execution.
 //!
 //! Groups global Workspace root (`cache/`, `tmp/`) Cleanup Candidates separately
 //! from visible Trace (`tmp/`, `runs/*/scratch/`) candidates, showing both
 //! `Safe` and `Review Required` items with sizes and reasons.
 //!
-//! Deliberately read-only: selection and execution belong to a follow-up issue.
+//! Selected items are confirmed in a modal dialog and moved to the system
+//! recycle bin via `awm_core::execute_cleanup` (never permanently deleted).
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Component, Path, PathBuf},
 };
 
 use awm_core::{
-    workspace_cleanup_plan, CleanupOptions, CleanupPlan, CleanupSafety, TaskStatus, TaskSummary,
+    execute_cleanup, workspace_cleanup_plan, CleanupCandidate, CleanupExecutionResult,
+    CleanupItemStatus, CleanupOptions, CleanupPlan, CleanupSafety, TaskStatus, TaskSummary,
     Workspace,
 };
 use gpui::{
@@ -22,12 +24,15 @@ use gpui::{
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     h_flex,
     scroll::ScrollableElement as _,
-    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
 };
 
 use crate::workspace_view::{chip, format_bytes, status_color, status_label, WorkspaceView};
+
+const MAX_CONFIRMATION_PREVIEW: usize = 20;
 
 /// High-level grouping for Cleanup Candidates in the overview.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -79,21 +84,75 @@ impl CleanupSummary {
     }
 }
 
+/// Tri-state check status for a group header checkbox.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GroupCheckState {
+    None,
+    Partial,
+    All,
+}
+
+/// Preview entry shown in the cleanup confirmation dialog.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ConfirmationItemPreview {
+    pub(crate) display_path: String,
+    pub(crate) owner_label: String,
+    pub(crate) bytes: u64,
+    pub(crate) safety_level: CleanupSafety,
+}
+
+/// Summary and validated candidate payload for the cleanup confirmation dialog.
+#[derive(Debug, Default)]
+pub(crate) struct CleanupConfirmationSummary {
+    pub(crate) total_count: usize,
+    pub(crate) total_bytes: u64,
+    pub(crate) safe_count: usize,
+    pub(crate) safe_bytes: u64,
+    pub(crate) review_required_count: usize,
+    pub(crate) review_required_bytes: u64,
+    pub(crate) global_count: usize,
+    pub(crate) task_count: usize,
+    pub(crate) preview_items: Vec<ConfirmationItemPreview>,
+    pub(crate) candidates: Vec<CleanupCandidate>,
+}
+
+impl CleanupConfirmationSummary {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.total_count == 0
+    }
+
+    pub(crate) fn has_review_required(&self) -> bool {
+        self.review_required_count > 0
+    }
+}
+
 /// Display-ready representation of a single `awm_core::CleanupCandidate`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CleanupItem {
-    /// Original filesystem path from `awm-core` (preserved for future execution).
-    #[allow(dead_code)]
+    /// Original filesystem path from `awm-core`.
     pub(crate) path: PathBuf,
     /// Relative path inside the Workspace root (global) or Trace directory (task).
     pub(crate) display_path: String,
     pub(crate) bytes: u64,
     pub(crate) safety_level: CleanupSafety,
     /// Owning Trace ID, or `None` for Workspace root global candidates.
-    #[allow(dead_code)]
     pub(crate) task_id: Option<String>,
+    /// Original reason reported by `awm-core`, preserved when rebuilding `CleanupCandidate`.
+    core_reason: Option<String>,
     /// Human-readable explanation of the safety classification.
     pub(crate) reason: String,
+}
+
+impl CleanupItem {
+    pub(crate) fn to_candidate(&self) -> CleanupCandidate {
+        CleanupCandidate {
+            path: self.path.clone(),
+            bytes: self.bytes,
+            safety_level: self.safety_level,
+            task_id: self.task_id.clone(),
+            reason: self.core_reason.clone(),
+        }
+    }
 }
 
 /// Group of related Cleanup Candidates rendered as one section card.
@@ -154,15 +213,17 @@ impl CleanupOverview {
                             summary: CleanupSummary::default(),
                             items: Vec::new(),
                         });
+                    let core_reason = candidate.reason;
                     let item = CleanupItem {
                         path: candidate.path,
                         display_path,
                         bytes: candidate.bytes,
                         safety_level: candidate.safety_level,
                         task_id: None,
-                        reason: candidate
-                            .reason
+                        reason: core_reason
+                            .clone()
                             .unwrap_or_else(|| default_reason.to_string()),
+                        core_reason,
                     };
                     group.summary.add_item(item.bytes, item.safety_level);
                     group.items.push(item);
@@ -224,13 +285,15 @@ impl CleanupOverview {
                                     },
                                 ),
                             });
+                    let core_reason = candidate.reason;
                     let item = CleanupItem {
                         path: candidate.path,
                         display_path,
                         bytes: candidate.bytes,
                         safety_level: candidate.safety_level,
                         task_id: Some(task_id),
-                        reason: candidate.reason.unwrap_or(default_reason),
+                        reason: core_reason.clone().unwrap_or(default_reason),
+                        core_reason,
                     };
                     group.summary.add_item(item.bytes, item.safety_level);
                     group.items.push(item);
@@ -273,6 +336,89 @@ impl CleanupOverview {
             total_task_count,
         }
     }
+
+    pub(crate) fn all_items(&self) -> impl Iterator<Item = (&CleanupGroup, &CleanupItem)> {
+        self.global_groups
+            .iter()
+            .chain(self.task_groups.iter())
+            .flat_map(|group| group.items.iter().map(move |item| (group, item)))
+    }
+
+    pub(crate) fn find_group(&self, group_id: &str) -> Option<&CleanupGroup> {
+        self.global_groups
+            .iter()
+            .chain(self.task_groups.iter())
+            .find(|group| group.id == group_id)
+    }
+
+    pub(crate) fn contains_path(&self, path: &Path) -> bool {
+        self.all_items().any(|(_, item)| item.path == path)
+    }
+
+    pub(crate) fn confirmation_summary(
+        &self,
+        selected: &BTreeSet<PathBuf>,
+    ) -> CleanupConfirmationSummary {
+        let mut summary = CleanupConfirmationSummary::default();
+        for (group, item) in self.all_items() {
+            if !selected.contains(&item.path) {
+                continue;
+            }
+            summary.total_count = summary.total_count.saturating_add(1);
+            summary.total_bytes = summary.total_bytes.saturating_add(item.bytes);
+            match item.safety_level {
+                CleanupSafety::Safe => {
+                    summary.safe_count = summary.safe_count.saturating_add(1);
+                    summary.safe_bytes = summary.safe_bytes.saturating_add(item.bytes);
+                }
+                CleanupSafety::ReviewRequired => {
+                    summary.review_required_count = summary.review_required_count.saturating_add(1);
+                    summary.review_required_bytes =
+                        summary.review_required_bytes.saturating_add(item.bytes);
+                }
+            }
+            match group.kind {
+                CleanupGroupKind::Global => {
+                    summary.global_count = summary.global_count.saturating_add(1);
+                }
+                CleanupGroupKind::Task => {
+                    summary.task_count = summary.task_count.saturating_add(1);
+                }
+            }
+            summary.preview_items.push(ConfirmationItemPreview {
+                display_path: item.display_path.clone(),
+                owner_label: match group.kind {
+                    CleanupGroupKind::Global => group.title.clone(),
+                    CleanupGroupKind::Task => group.id.clone(),
+                },
+                bytes: item.bytes,
+                safety_level: item.safety_level,
+            });
+            summary.candidates.push(item.to_candidate());
+        }
+        summary
+    }
+}
+
+/// Move validated Cleanup Candidates to the system recycle bin.
+pub(crate) fn execute_cleanup_candidates(
+    workspace: &Workspace,
+    candidates: &[CleanupCandidate],
+) -> CleanupExecutionResult {
+    execute_cleanup(workspace, candidates)
+}
+
+/// Move validated Cleanup Candidates using a caller-supplied trash handler (for tests).
+#[cfg(test)]
+pub(crate) fn execute_cleanup_candidates_with<F>(
+    workspace: &Workspace,
+    candidates: &[CleanupCandidate],
+    move_to_trash: F,
+) -> CleanupExecutionResult
+where
+    F: FnMut(&Path) -> Result<(), String>,
+{
+    awm_core::execute_cleanup_with(workspace, candidates, move_to_trash)
 }
 
 /// Compute a read-only Cleanup Plan overview including both `Safe` and
@@ -369,7 +515,10 @@ fn relative_display_path(base: &Path, path: &Path) -> Option<String> {
 pub(crate) struct CleanupViewState {
     open: bool,
     loading: bool,
+    executing: bool,
     overview: Option<CleanupOverview>,
+    selected: BTreeSet<PathBuf>,
+    last_result: Option<CleanupExecutionResult>,
     load_task: Option<Task<()>>,
 }
 
@@ -378,13 +527,20 @@ impl CleanupViewState {
         Self {
             open: false,
             loading: false,
+            executing: false,
             overview: None,
+            selected: BTreeSet::new(),
+            last_result: None,
             load_task: None,
         }
     }
 
     pub(crate) fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub(crate) fn is_executing(&self) -> bool {
+        self.executing
     }
 
     pub(crate) fn open(&mut self) {
@@ -400,6 +556,7 @@ impl CleanupViewState {
     pub(crate) fn clear_data(&mut self) {
         self.loading = false;
         self.overview = None;
+        self.selected.clear();
         self.load_task = None;
     }
 
@@ -412,7 +569,120 @@ impl CleanupViewState {
         if self.open {
             self.loading = false;
             self.overview = Some(overview);
+            self.sync_selection();
         }
+    }
+
+    pub(crate) fn begin_execution(&mut self) {
+        self.executing = true;
+        self.last_result = None;
+    }
+
+    pub(crate) fn finish_execution(&mut self, result: CleanupExecutionResult) {
+        self.executing = false;
+        for item in &result.items {
+            if matches!(
+                item.status,
+                CleanupItemStatus::Removed | CleanupItemStatus::Skipped
+            ) {
+                self.selected.remove(&item.path);
+            }
+        }
+        self.last_result = Some(result);
+    }
+
+    pub(crate) fn dismiss_result(&mut self) {
+        self.last_result = None;
+    }
+
+    pub(crate) fn set_item_selected(&mut self, path: PathBuf, selected: bool) {
+        if selected {
+            if self
+                .overview
+                .as_ref()
+                .is_some_and(|overview| overview.contains_path(&path))
+            {
+                self.selected.insert(path);
+            }
+        } else {
+            self.selected.remove(&path);
+        }
+    }
+
+    pub(crate) fn toggle_group(&mut self, group_id: &str) {
+        let Some(overview) = self.overview.as_ref() else {
+            return;
+        };
+        let Some(group) = overview.find_group(group_id) else {
+            return;
+        };
+        if self.group_check_state(group) == GroupCheckState::All {
+            for item in &group.items {
+                self.selected.remove(&item.path);
+            }
+        } else {
+            for item in &group.items {
+                self.selected.insert(item.path.clone());
+            }
+        }
+    }
+
+    pub(crate) fn select_safe(&mut self) {
+        self.selected.clear();
+        if let Some(overview) = self.overview.as_ref() {
+            for (_, item) in overview.all_items() {
+                if item.safety_level == CleanupSafety::Safe {
+                    self.selected.insert(item.path.clone());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn select_all(&mut self) {
+        self.selected.clear();
+        if let Some(overview) = self.overview.as_ref() {
+            for (_, item) in overview.all_items() {
+                self.selected.insert(item.path.clone());
+            }
+        }
+    }
+
+    pub(crate) fn clear_selection(&mut self) {
+        self.selected.clear();
+    }
+
+    pub(crate) fn sync_selection(&mut self) {
+        if let Some(overview) = self.overview.as_ref() {
+            self.selected.retain(|path| overview.contains_path(path));
+        } else {
+            self.selected.clear();
+        }
+    }
+
+    pub(crate) fn group_check_state(&self, group: &CleanupGroup) -> GroupCheckState {
+        if group.items.is_empty() {
+            return GroupCheckState::None;
+        }
+        let selected_count = group
+            .items
+            .iter()
+            .filter(|item| self.selected.contains(&item.path))
+            .count();
+        if selected_count == 0 {
+            GroupCheckState::None
+        } else if selected_count == group.items.len() {
+            GroupCheckState::All
+        } else {
+            GroupCheckState::Partial
+        }
+    }
+
+    pub(crate) fn confirmation_summary(&self) -> CleanupConfirmationSummary {
+        self.overview
+            .as_ref()
+            .map_or_else(CleanupConfirmationSummary::default, |overview| {
+                overview.confirmation_summary(&self.selected)
+            })
     }
 
     pub(crate) fn render_button(&self, cx: &mut Context<WorkspaceView>) -> impl gpui::IntoElement {
@@ -425,17 +695,20 @@ impl CleanupViewState {
             .tooltip(if open {
                 "Return to the Task list"
             } else {
-                "Inspect read-only Cleanup Candidates across the Workspace"
+                "Inspect and clean temporary artifacts across the Workspace"
             })
             .on_click(cx.listener(|view, _, _, cx| view.toggle_cleanup_plan(cx)))
     }
 
     pub(crate) fn render_pane(
         &self,
-        has_workspace: bool,
+        workspace: Option<&Workspace>,
+        can_execute: bool,
         cx: &mut Context<WorkspaceView>,
     ) -> AnyElement {
-        let header = self.render_header(cx);
+        let has_workspace = workspace.is_some();
+        let repo_root = workspace.and_then(Workspace::repo_root);
+        let header = self.render_header(has_workspace, can_execute, cx);
         let body = if !has_workspace {
             centered_message(
                 "Workspace unavailable",
@@ -449,7 +722,7 @@ impl CleanupViewState {
                 cx,
             )
         } else if let Some(overview) = self.overview.as_ref() {
-            render_overview_body(overview, cx)
+            self.render_overview_body(overview, repo_root, cx)
         } else {
             centered_message(
                 "No Cleanup Plan loaded",
@@ -470,9 +743,15 @@ impl CleanupViewState {
             .into_any_element()
     }
 
-    fn render_header(&self, cx: &mut Context<WorkspaceView>) -> AnyElement {
+    fn render_header(
+        &self,
+        has_workspace: bool,
+        can_execute: bool,
+        cx: &mut Context<WorkspaceView>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let overview = self.overview.as_ref();
+        let selection = self.confirmation_summary();
         let scope_text = overview.map(|data| {
             if data.filtered_task_count == data.total_task_count {
                 format!("All {} Tasks + Workspace root", data.total_task_count)
@@ -483,6 +762,31 @@ impl CleanupViewState {
                 )
             }
         });
+        let has_safe = overview.is_some_and(|data| data.total_summary.safe_count > 0);
+        let has_any = overview.is_some_and(|data| data.total_summary.total_count > 0);
+        let controls_disabled = !has_workspace || self.executing;
+        let can_clean = has_workspace && can_execute && !self.executing && !selection.is_empty();
+        let selection_label = if selection.is_empty() {
+            "0 selected".to_string()
+        } else if selection.has_review_required() {
+            format!(
+                "{} selected · {} ({} Review Required)",
+                selection.total_count,
+                format_bytes(selection.total_bytes),
+                selection.review_required_count
+            )
+        } else {
+            format!(
+                "{} selected · {}",
+                selection.total_count,
+                format_bytes(selection.total_bytes)
+            )
+        };
+        let execute_label = if self.executing {
+            "Moving to Recycle Bin…"
+        } else {
+            "Move to Recycle Bin"
+        };
         v_flex()
             .flex_none()
             .gap_3()
@@ -515,7 +819,7 @@ impl CleanupViewState {
                                     )
                                     .child(
                                         chip(
-                                            "Read-only",
+                                            "Recycle Bin",
                                             theme.secondary,
                                             theme.secondary_foreground,
                                         )
@@ -532,7 +836,7 @@ impl CleanupViewState {
                             )
                             .child(
                                 div().text_xs().text_color(theme.muted_foreground).child(
-                                    "Inspect candidate files across the Workspace root (cache/, tmp/) and visible Tasks (tmp/, runs/*/scratch/). No files are modified.",
+                                    "Select candidate files across the Workspace root (cache/, tmp/) and visible Tasks (tmp/, runs/*/scratch/) to move them to the system recycle bin after confirmation.",
                                 ),
                             )
                             .when_some(scope_text, |col, text| {
@@ -564,8 +868,737 @@ impl CleanupViewState {
             .when_some(overview, |header, data| {
                 header.child(render_summary_strip(data, cx))
             })
+            .when(has_workspace && overview.is_some(), |header| {
+                header.child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .justify_between()
+                        .items_center()
+                        .gap_3()
+                        .pt_1()
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    Button::new("cleanup-select-safe")
+                                        .small()
+                                        .outline()
+                                        .disabled(controls_disabled || !has_safe)
+                                        .label("Select Safe")
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.select_safe_cleanup(cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("cleanup-select-all")
+                                        .small()
+                                        .outline()
+                                        .disabled(controls_disabled || !has_any)
+                                        .label("Select All")
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.select_all_cleanup(cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("cleanup-clear-selection")
+                                        .small()
+                                        .ghost()
+                                        .disabled(controls_disabled || selection.is_empty())
+                                        .label("Clear")
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.clear_cleanup_selection(cx)
+                                        })),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_3()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id("cleanup-selection-summary")
+                                        .role(Role::Status)
+                                        .text_xs()
+                                        .text_color(if selection.has_review_required() {
+                                            theme.warning
+                                        } else {
+                                            theme.muted_foreground
+                                        })
+                                        .child(selection_label),
+                                )
+                                .child(
+                                    Button::new("cleanup-execute-button")
+                                        .small()
+                                        .disabled(!can_clean)
+                                        .when(selection.has_review_required(), |button| {
+                                            button.danger()
+                                        })
+                                        .when(!selection.has_review_required(), |button| {
+                                            button.primary()
+                                        })
+                                        .label(execute_label)
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.confirm_cleanup_execution(window, cx)
+                                        })),
+                                ),
+                        ),
+                )
+            })
             .into_any_element()
     }
+
+    fn render_overview_body(
+        &self,
+        overview: &CleanupOverview,
+        repo_root: Option<&Path>,
+        cx: &mut Context<WorkspaceView>,
+    ) -> AnyElement {
+        let warning_color = cx.theme().warning;
+        let muted_color = cx.theme().muted_foreground;
+        let result_banner = self
+            .last_result
+            .as_ref()
+            .map(|result| render_execution_result(result, repo_root, cx));
+        let global_section = self.render_section(
+            "cleanup-section-global",
+            "Workspace Global Candidates",
+            "Root cache/ and tmp/ directories",
+            overview.global_summary,
+            &overview.global_groups,
+            "No global cache/ or tmp/ Cleanup Candidates found.",
+            cx,
+        );
+        let task_section = self.render_section(
+            "cleanup-section-tasks",
+            "Task Candidates",
+            "tmp/ and runs/*/scratch/ inside visible Tasks",
+            overview.task_summary,
+            &overview.task_groups,
+            "No Task Cleanup Candidates found in the visible Tasks.",
+            cx,
+        );
+        v_flex()
+            .id("cleanup-plan-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scrollbar()
+            .px_5()
+            .py_4()
+            .gap_5()
+            .children(result_banner)
+            .when(!overview.warnings.is_empty(), |content| {
+                content.child(
+                    v_flex()
+                        .gap_1()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(warning_color.opacity(0.15))
+                        .text_xs()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(
+                                    Icon::new(IconName::TriangleAlert)
+                                        .small()
+                                        .text_color(warning_color),
+                                )
+                                .child(format!(
+                                    "{} warning{} while computing Cleanup Plan",
+                                    overview.warnings.len(),
+                                    if overview.warnings.len() == 1 {
+                                        ""
+                                    } else {
+                                        "s"
+                                    }
+                                )),
+                        )
+                        .children(
+                            overview.warnings.iter().map(|warning| {
+                                div().text_color(muted_color).child(warning.clone())
+                            }),
+                        ),
+                )
+            })
+            .child(global_section)
+            .child(task_section)
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_section(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        subtitle: &'static str,
+        summary: CleanupSummary,
+        groups: &[CleanupGroup],
+        empty_message: &'static str,
+        cx: &mut Context<WorkspaceView>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let muted = theme.muted_foreground;
+        let cards: Vec<AnyElement> = groups
+            .iter()
+            .map(|group| self.render_group_card(group, cx))
+            .collect();
+        v_flex()
+            .id(id)
+            .w_full()
+            .gap_3()
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_baseline()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(border)
+                    .pb_2()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_baseline()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(div().text_xs().text_color(muted).child(subtitle)),
+                    )
+                    .child(div().text_xs().text_color(muted).child(format!(
+                        "{} · {}",
+                        count_label(summary.total_count),
+                        format_bytes(summary.total_bytes)
+                    ))),
+            )
+            .when(groups.is_empty(), |section| {
+                section.child(
+                    div()
+                        .px_3()
+                        .py_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(border)
+                        .text_sm()
+                        .text_color(muted)
+                        .child(empty_message),
+                )
+            })
+            .children(cards)
+            .into_any_element()
+    }
+
+    fn render_group_card(
+        &self,
+        group: &CleanupGroup,
+        cx: &mut Context<WorkspaceView>,
+    ) -> AnyElement {
+        let check_state = self.group_check_state(group);
+        let group_key = group.id.clone();
+        let executing = self.executing;
+        let rows: Vec<AnyElement> = group
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let checked = self.selected.contains(&item.path);
+                self.render_item_row(
+                    &group.id,
+                    index,
+                    item,
+                    checked,
+                    executing,
+                    index + 1 < group.items.len(),
+                    cx,
+                )
+            })
+            .collect();
+        let theme = cx.theme();
+        let group_id = SharedString::from(format!("cleanup-group:{}", group.id));
+        let group_checkbox_id = SharedString::from(format!("cleanup-group-check:{}", group.id));
+        let group_a11y_label = SharedString::from(format!("Select all in {}", group.title));
+        v_flex()
+            .id(group_id)
+            .w_full()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .bg(theme.sidebar)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Checkbox::new(group_checkbox_id)
+                                    .checked(check_state == GroupCheckState::All)
+                                    .indeterminate(check_state == GroupCheckState::Partial)
+                                    .disabled(executing)
+                                    .accessibility_label(group_a11y_label)
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.toggle_cleanup_group(&group_key, cx);
+                                    })),
+                            )
+                            .when_some(group.task_status.as_ref(), |row, status| {
+                                row.child(
+                                    div()
+                                        .size(px(8.))
+                                        .flex_none()
+                                        .rounded_full()
+                                        .bg(status_color(status, cx)),
+                                )
+                            })
+                            .when(group.kind == CleanupGroupKind::Global, |row| {
+                                row.child(
+                                    Icon::new(IconName::FolderOpen)
+                                        .small()
+                                        .text_color(theme.muted_foreground),
+                                )
+                            })
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_ellipsis()
+                                            .child(group.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .text_ellipsis()
+                                            .child(group.subtitle.clone()),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_2()
+                            .items_center()
+                            .when(group.summary.safe_count > 0, |row| {
+                                row.child(safety_chip(
+                                    CleanupSafety::Safe,
+                                    format!("{} Safe", group.summary.safe_count),
+                                    cx,
+                                ))
+                            })
+                            .when(group.summary.review_required_count > 0, |row| {
+                                row.child(safety_chip(
+                                    CleanupSafety::ReviewRequired,
+                                    format!("{} Review", group.summary.review_required_count),
+                                    cx,
+                                ))
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(format_bytes(group.summary.total_bytes)),
+                            ),
+                    ),
+            )
+            .children(rows)
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_item_row(
+        &self,
+        group_id: &str,
+        index: usize,
+        item: &CleanupItem,
+        checked: bool,
+        executing: bool,
+        has_border_bottom: bool,
+        cx: &mut Context<WorkspaceView>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let row_id = SharedString::from(format!("cleanup-item:{group_id}:{index}"));
+        let check_id = SharedString::from(format!("cleanup-item-check:{group_id}:{index}"));
+        let a11y_label = SharedString::from(format!("Select {}", item.display_path));
+        let path = item.path.clone();
+        v_flex()
+            .id(row_id)
+            .w_full()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .when(has_border_bottom, |row| {
+                row.border_b_1().border_color(theme.border)
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Checkbox::new(check_id)
+                                    .checked(checked)
+                                    .disabled(executing)
+                                    .accessibility_label(a11y_label)
+                                    .on_click(cx.listener(
+                                        move |view, next_checked: &bool, _, cx| {
+                                            view.set_cleanup_item_selected(
+                                                path.clone(),
+                                                *next_checked,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .text_ellipsis()
+                                    .child(item.display_path.clone()),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_3()
+                            .items_center()
+                            .child(safety_chip(
+                                item.safety_level,
+                                safety_label(item.safety_level),
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .min_w(px(72.))
+                                    .text_right()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format_bytes(item.bytes)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .pl(px(24.))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(item.reason.clone()),
+            )
+            .into_any_element()
+    }
+}
+
+/// Render the body of the cleanup confirmation modal dialog.
+pub(crate) fn render_confirmation_dialog(
+    summary: &CleanupConfirmationSummary,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let overflow = summary
+        .preview_items
+        .len()
+        .saturating_sub(MAX_CONFIRMATION_PREVIEW);
+    v_flex()
+        .w_full()
+        .gap_3()
+        .child(
+            div().text_sm().child(format!(
+                "Move {} ({}) to the system recycle bin?",
+                count_label(summary.total_count),
+                format_bytes(summary.total_bytes),
+            )),
+        )
+        .child(
+            h_flex()
+                .flex_wrap()
+                .gap_3()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("Global: {}", summary.global_count))
+                .child(format!("Task: {}", summary.task_count))
+                .child(format!("Safe: {}", summary.safe_count))
+                .child(format!("Review Required: {}", summary.review_required_count)),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Files are moved to the system recycle bin and are not permanently deleted."),
+        )
+        .when(summary.has_review_required(), |body| {
+            body.child(
+                h_flex()
+                    .id("cleanup-confirm-risk-warning")
+                    .gap_2()
+                    .items_start()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(theme.warning.opacity(0.18))
+                    .text_xs()
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .small()
+                            .text_color(theme.warning),
+                    )
+                    .child(div().flex_1().child(format!(
+                        "Warning: selection includes {} Review Required item{} ({}) from active or unfinished Tasks. Their scratch files may still be needed.",
+                        summary.review_required_count,
+                        if summary.review_required_count == 1 {
+                            ""
+                        } else {
+                            "s"
+                        },
+                        format_bytes(summary.review_required_bytes),
+                    ))),
+            )
+        })
+        .child(
+            v_flex()
+                .id("cleanup-confirm-preview-list")
+                .max_h(px(240.))
+                .overflow_y_scrollbar()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .children(
+                    summary
+                        .preview_items
+                        .iter()
+                        .take(MAX_CONFIRMATION_PREVIEW)
+                        .enumerate()
+                        .map(|(index, item)| {
+                            h_flex()
+                                .id(("cleanup-confirm-item", index))
+                                .w_full()
+                                .justify_between()
+                                .items_center()
+                                .gap_2()
+                                .px_3()
+                                .py_1()
+                                .when(
+                                    index + 1
+                                        < summary.preview_items.len().min(MAX_CONFIRMATION_PREVIEW),
+                                    |row| row.border_b_1().border_color(theme.border),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_ellipsis()
+                                                .child(item.display_path.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .text_ellipsis()
+                                                .child(item.owner_label.clone()),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .flex_none()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(safety_chip(
+                                            item.safety_level,
+                                            safety_label(item.safety_level),
+                                            cx,
+                                        ))
+                                        .child(
+                                            div()
+                                                .min_w(px(64.))
+                                                .text_right()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(format_bytes(item.bytes)),
+                                        ),
+                                )
+                        }),
+                )
+                .when(overflow > 0, |list| {
+                    list.child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("…and {} more", count_label(overflow))),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+fn render_execution_result(
+    result: &CleanupExecutionResult,
+    repo_root: Option<&Path>,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let has_failures = result.failed_count > 0;
+    let accent = if has_failures {
+        theme.danger
+    } else {
+        theme.success
+    };
+    let headline = if has_failures {
+        format!(
+            "Cleanup finished with errors: {} removed, {} skipped, {} failed · {} reclaimed",
+            result.removed_count,
+            result.skipped_count,
+            result.failed_count,
+            format_bytes(result.reclaimed_bytes)
+        )
+    } else {
+        format!(
+            "Cleanup complete: {} moved to Recycle Bin, {} skipped, 0 failed · {} reclaimed",
+            result.removed_count,
+            result.skipped_count,
+            format_bytes(result.reclaimed_bytes)
+        )
+    };
+    let notable_items: Vec<_> = result
+        .items
+        .iter()
+        .filter(|item| item.status != CleanupItemStatus::Removed)
+        .collect();
+    v_flex()
+        .id("cleanup-execution-result")
+        .role(Role::Status)
+        .aria_label(headline.clone())
+        .w_full()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .bg(accent.opacity(0.14))
+        .border_1()
+        .border_color(accent.opacity(0.4))
+        .child(
+            h_flex()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Icon::new(if has_failures {
+                                IconName::TriangleAlert
+                            } else {
+                                IconName::CircleCheck
+                            })
+                            .small()
+                            .text_color(accent),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(headline),
+                        ),
+                )
+                .child(
+                    Button::new("dismiss-cleanup-result")
+                        .xsmall()
+                        .ghost()
+                        .icon(IconName::Close)
+                        .accessibility_label("Dismiss cleanup result")
+                        .on_click(cx.listener(|view, _, _, cx| view.dismiss_cleanup_result(cx))),
+                ),
+        )
+        .when(!result.warnings.is_empty(), |banner| {
+            banner.child(
+                v_flex()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .children(
+                        result
+                            .warnings
+                            .iter()
+                            .map(|warning| div().child(warning.clone())),
+                    ),
+            )
+        })
+        .when(!notable_items.is_empty(), |banner| {
+            banner.child(
+                v_flex()
+                    .gap_1()
+                    .children(notable_items.into_iter().map(|item| {
+                        let (status_text, status_color) = match item.status {
+                            CleanupItemStatus::Failed => ("Failed", theme.danger),
+                            CleanupItemStatus::Skipped => ("Skipped", theme.warning),
+                            CleanupItemStatus::Removed => ("Removed", theme.success),
+                        };
+                        let display_path = repo_root
+                            .and_then(|root| relative_display_path(root, &item.path))
+                            .unwrap_or_else(|| item.path.display().to_string());
+                        let detail = item.error.as_deref().unwrap_or("No additional details");
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .items_center()
+                            .text_xs()
+                            .child(chip(status_text, status_color.opacity(0.18), status_color))
+                            .child(div().font_weight(FontWeight::MEDIUM).child(display_path))
+                            .child(
+                                div()
+                                    .text_color(theme.muted_foreground)
+                                    .child(detail.to_owned()),
+                            )
+                    })),
+            )
+        })
+        .into_any_element()
 }
 
 fn render_summary_strip(overview: &CleanupOverview, cx: &App) -> AnyElement {
@@ -652,301 +1685,6 @@ fn summary_card(
                         .text_color(theme.muted_foreground)
                         .child(secondary),
                 ),
-        )
-        .into_any_element()
-}
-
-fn render_overview_body(overview: &CleanupOverview, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    v_flex()
-        .id("cleanup-plan-scroll")
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .overflow_y_scrollbar()
-        .px_5()
-        .py_4()
-        .gap_5()
-        .when(!overview.warnings.is_empty(), |content| {
-            content.child(
-                v_flex()
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(theme.warning.opacity(0.15))
-                    .text_xs()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(
-                                Icon::new(IconName::TriangleAlert)
-                                    .small()
-                                    .text_color(theme.warning),
-                            )
-                            .child(format!(
-                                "{} warning{} while computing Cleanup Plan",
-                                overview.warnings.len(),
-                                if overview.warnings.len() == 1 {
-                                    ""
-                                } else {
-                                    "s"
-                                }
-                            )),
-                    )
-                    .children(overview.warnings.iter().map(|warning| {
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child(warning.clone())
-                    })),
-            )
-        })
-        .child(render_section(
-            "cleanup-section-global",
-            "Workspace Global Candidates",
-            "Root cache/ and tmp/ directories",
-            overview.global_summary,
-            &overview.global_groups,
-            "No global cache/ or tmp/ Cleanup Candidates found.",
-            cx,
-        ))
-        .child(render_section(
-            "cleanup-section-tasks",
-            "Task Candidates",
-            "tmp/ and runs/*/scratch/ inside visible Tasks",
-            overview.task_summary,
-            &overview.task_groups,
-            "No Task Cleanup Candidates found in the visible Tasks.",
-            cx,
-        ))
-        .into_any_element()
-}
-
-fn render_section(
-    id: &'static str,
-    title: &'static str,
-    subtitle: &'static str,
-    summary: CleanupSummary,
-    groups: &[CleanupGroup],
-    empty_message: &'static str,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    v_flex()
-        .id(id)
-        .w_full()
-        .gap_3()
-        .child(
-            h_flex()
-                .w_full()
-                .justify_between()
-                .items_baseline()
-                .gap_3()
-                .border_b_1()
-                .border_color(theme.border)
-                .pb_2()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_baseline()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(subtitle),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "{} · {}",
-                            count_label(summary.total_count),
-                            format_bytes(summary.total_bytes)
-                        )),
-                ),
-        )
-        .when(groups.is_empty(), |section| {
-            section.child(
-                div()
-                    .px_3()
-                    .py_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(empty_message),
-            )
-        })
-        .children(groups.iter().map(|group| render_group_card(group, cx)))
-        .into_any_element()
-}
-
-fn render_group_card(group: &CleanupGroup, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let group_id = SharedString::from(format!("cleanup-group:{}", group.id));
-    v_flex()
-        .id(group_id)
-        .w_full()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .overflow_hidden()
-        .child(
-            h_flex()
-                .w_full()
-                .justify_between()
-                .items_center()
-                .gap_3()
-                .px_3()
-                .py_2()
-                .bg(theme.sidebar)
-                .border_b_1()
-                .border_color(theme.border)
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .when_some(group.task_status.as_ref(), |row, status| {
-                            row.child(
-                                div()
-                                    .size(px(8.))
-                                    .flex_none()
-                                    .rounded_full()
-                                    .bg(status_color(status, cx)),
-                            )
-                        })
-                        .when(group.kind == CleanupGroupKind::Global, |row| {
-                            row.child(
-                                Icon::new(IconName::FolderOpen)
-                                    .small()
-                                    .text_color(theme.muted_foreground),
-                            )
-                        })
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_ellipsis()
-                                        .child(group.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .text_ellipsis()
-                                        .child(group.subtitle.clone()),
-                                ),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .gap_2()
-                        .items_center()
-                        .when(group.summary.safe_count > 0, |row| {
-                            row.child(safety_chip(
-                                CleanupSafety::Safe,
-                                format!("{} Safe", group.summary.safe_count),
-                                cx,
-                            ))
-                        })
-                        .when(group.summary.review_required_count > 0, |row| {
-                            row.child(safety_chip(
-                                CleanupSafety::ReviewRequired,
-                                format!("{} Review", group.summary.review_required_count),
-                                cx,
-                            ))
-                        })
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.foreground)
-                                .child(format_bytes(group.summary.total_bytes)),
-                        ),
-                ),
-        )
-        .children(group.items.iter().enumerate().map(|(index, item)| {
-            render_item_row(&group.id, index, item, index + 1 < group.items.len(), cx)
-        }))
-        .into_any_element()
-}
-
-fn render_item_row(
-    group_id: &str,
-    index: usize,
-    item: &CleanupItem,
-    has_border_bottom: bool,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    let row_id = SharedString::from(format!("cleanup-item:{group_id}:{index}"));
-    v_flex()
-        .id(row_id)
-        .w_full()
-        .gap_1()
-        .px_3()
-        .py_2()
-        .when(has_border_bottom, |row| {
-            row.border_b_1().border_color(theme.border)
-        })
-        .child(
-            h_flex()
-                .w_full()
-                .justify_between()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_sm()
-                        .text_ellipsis()
-                        .child(item.display_path.clone()),
-                )
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .gap_3()
-                        .items_center()
-                        .child(safety_chip(
-                            item.safety_level,
-                            safety_label(item.safety_level),
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .min_w(px(72.))
-                                .text_right()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(format_bytes(item.bytes)),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(item.reason.clone()),
         )
         .into_any_element()
 }
@@ -1264,5 +2002,251 @@ mod tests {
                 "trace:2026-11-01/zebra",
             ]
         );
+    }
+
+    #[test]
+    fn selection_supports_single_group_safe_all_clear_and_overview_sync() {
+        let fixture = tempfile::tempdir().unwrap();
+        let workspace = setup_workspace(fixture.path());
+        let repo = workspace.repo_root().unwrap();
+
+        let global_cache = write_file(repo, "cache/dl.bin", "123456"); // 6 B, Safe
+        let done = repo.join("tasks/2026-11-10/done");
+        write_file(
+            &done,
+            "README.md",
+            "# Done\n- **Date**: 2026-11-10\n- **Status**: completed\n",
+        );
+        let done_tmp = write_file(&done, "tmp/a.tmp", "1234"); // 4 B, Safe
+        let done_run = write_file(&done, "runs/01/scratch/b.tmp", "12"); // 2 B, Safe
+        let active = repo.join("tasks/2026-11-11/active");
+        write_file(
+            &active,
+            "README.md",
+            "# Active\n- **Date**: 2026-11-11\n- **Status**: in_progress\n",
+        );
+        let active_tmp = write_file(&active, "tmp/wip.tmp", "12345"); // 5 B, ReviewRequired
+
+        let scan = scan_workspace(&workspace);
+        let overview = build_cleanup_overview(&workspace, &scan.tasks, scan.tasks.len());
+
+        let mut state = CleanupViewState::new();
+        state.open();
+        state.finish_loading(overview);
+        assert!(state.confirmation_summary().is_empty());
+
+        // Single select and ignore unknown paths.
+        state.set_item_selected(global_cache.clone(), true);
+        state.set_item_selected(repo.join("cache/nonexistent.bin"), true);
+        let summary = state.confirmation_summary();
+        assert_eq!(summary.total_count, 1);
+        assert_eq!(summary.total_bytes, 6);
+        assert_eq!(summary.global_count, 1);
+        assert_eq!(summary.task_count, 0);
+        assert!(!summary.has_review_required());
+
+        // Group toggle transitions None -> Partial -> All -> None.
+        let done_id = "trace:2026-11-10/done";
+        state.set_item_selected(done_tmp.clone(), true);
+        let done_group = state
+            .overview
+            .as_ref()
+            .unwrap()
+            .find_group(done_id)
+            .unwrap()
+            .clone();
+        assert_eq!(
+            state.group_check_state(&done_group),
+            GroupCheckState::Partial
+        );
+        state.toggle_group(done_id);
+        assert_eq!(state.group_check_state(&done_group), GroupCheckState::All);
+        assert!(state.selected.contains(&done_run));
+        state.toggle_group(done_id);
+        assert_eq!(state.group_check_state(&done_group), GroupCheckState::None);
+
+        // Select Safe picks global + completed task items only.
+        state.select_safe();
+        let safe_summary = state.confirmation_summary();
+        assert_eq!(safe_summary.total_count, 3);
+        assert_eq!(safe_summary.total_bytes, 12);
+        assert_eq!(safe_summary.safe_count, 3);
+        assert_eq!(safe_summary.review_required_count, 0);
+        assert!(!safe_summary.has_review_required());
+
+        // Select All includes Review Required items.
+        state.select_all();
+        let all_summary = state.confirmation_summary();
+        assert_eq!(all_summary.total_count, 4);
+        assert_eq!(all_summary.total_bytes, 17);
+        assert_eq!(all_summary.safe_count, 3);
+        assert_eq!(all_summary.safe_bytes, 12);
+        assert_eq!(all_summary.review_required_count, 1);
+        assert_eq!(all_summary.review_required_bytes, 5);
+        assert_eq!(all_summary.global_count, 1);
+        assert_eq!(all_summary.task_count, 3);
+        assert!(all_summary.has_review_required());
+        assert_eq!(all_summary.preview_items.len(), 4);
+        assert_eq!(all_summary.candidates.len(), 4);
+
+        // Sync after filter narrows visible tasks drops hidden task selections while keeping global + active.
+        let filtered: Vec<TaskSummary> = scan
+            .tasks
+            .iter()
+            .filter(|task| task.id == "trace:2026-11-11/active")
+            .cloned()
+            .collect();
+        let filtered_overview = build_cleanup_overview(&workspace, &filtered, scan.tasks.len());
+        state.finish_loading(filtered_overview);
+        let synced = state.confirmation_summary();
+        assert_eq!(synced.total_count, 2);
+        assert_eq!(synced.total_bytes, 11);
+        assert!(state.selected.contains(&global_cache));
+        assert!(state.selected.contains(&active_tmp));
+        assert!(!state.selected.contains(&done_tmp));
+
+        // Clear selection leaves files untouched.
+        state.clear_selection();
+        assert!(state.confirmation_summary().is_empty());
+        for file in [global_cache, done_tmp, done_run, active_tmp] {
+            assert!(
+                file.is_file(),
+                "file should remain untouched on clear/cancel"
+            );
+        }
+    }
+
+    #[test]
+    fn cancelling_confirmation_preserves_selection_and_files() {
+        let fixture = tempfile::tempdir().unwrap();
+        let workspace = setup_workspace(fixture.path());
+        let repo = workspace.repo_root().unwrap();
+        let cache = write_file(repo, "cache/item.bin", "abcdef");
+
+        let mut state = CleanupViewState::new();
+        state.open();
+        state.finish_loading(build_cleanup_overview(&workspace, &[], 0));
+        state.select_all();
+        let summary = state.confirmation_summary();
+        assert_eq!(summary.total_count, 1);
+        assert_eq!(summary.total_bytes, 6);
+
+        // Simulating dialog cancel: do not invoke execution.
+        assert!(!state.is_executing());
+        assert_eq!(state.selected.len(), 1);
+        assert!(state.last_result.is_none());
+        assert!(cache.is_file());
+    }
+
+    #[test]
+    fn execute_cleanup_updates_results_selection_overview_shell_and_stats() {
+        use crate::shell::Shell;
+        use awm_core::{task_cleanup_plan, workspace_stats};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let trash_dir = fixture.path().join("trash");
+        fs::create_dir_all(&trash_dir).unwrap();
+        let workspace = setup_workspace(fixture.path());
+        let repo = workspace.repo_root().unwrap();
+
+        let cache = write_file(repo, "cache/dl.bin", "123456"); // 6 B, Safe
+        let done = repo.join("tasks/2026-11-10/done");
+        write_file(
+            &done,
+            "README.md",
+            "# Done\n- **Date**: 2026-11-10\n- **Status**: completed\n",
+        );
+        let done_tmp = write_file(&done, "tmp/ok.tmp", "12345"); // 5 B, Safe
+        let fail_tmp = write_file(&done, "tmp/fail.tmp", "123"); // 3 B, Safe (simulated failure)
+
+        let scan = scan_workspace(&workspace);
+        let initial_overview = build_cleanup_overview(&workspace, &scan.tasks, scan.tasks.len());
+        let mut shell = Shell::new("2026-11".parse().unwrap());
+        let reclaimable = task_cleanup_plan(&scan.tasks, &CleanupOptions::default())
+            .candidates
+            .into_iter()
+            .fold(HashMap::new(), |mut map, candidate| {
+                if let Some(id) = candidate.task_id {
+                    *map.entry(id).or_insert(0u64) += candidate.bytes;
+                }
+                map
+            });
+        shell.replace_scan(scan, reclaimable);
+        assert_eq!(shell.reclaimable_bytes(), 8);
+        assert_eq!(
+            workspace_stats(&workspace, shell.visible_tasks())
+                .stats
+                .global_scratch
+                .cache_bytes,
+            6
+        );
+
+        let mut state = CleanupViewState::new();
+        state.open();
+        state.finish_loading(initial_overview);
+        state.select_all();
+        let summary = state.confirmation_summary();
+        assert_eq!(summary.total_count, 3);
+        assert_eq!(summary.total_bytes, 14);
+
+        state.begin_execution();
+        assert!(state.is_executing());
+        let result = execute_cleanup_candidates_with(&workspace, &summary.candidates, |path| {
+            if path == fail_tmp {
+                return Err("simulated recycle bin failure".into());
+            }
+            let dest = trash_dir.join(path.file_name().unwrap());
+            fs::rename(path, dest).map_err(|error| error.to_string())
+        });
+        assert_eq!(result.removed_count, 2);
+        assert_eq!(result.skipped_count, 0);
+        assert_eq!(result.failed_count, 1);
+        assert_eq!(result.reclaimed_bytes, 11);
+
+        state.finish_execution(result);
+        assert!(!state.is_executing());
+        assert!(state.last_result.is_some());
+        // Removed items are unselected; the failed item remains selected for retry.
+        assert!(!state.selected.contains(&cache));
+        assert!(!state.selected.contains(&done_tmp));
+        assert!(state.selected.contains(&fail_tmp));
+
+        // Verify disk state: removed items moved to temp trash, failed item kept.
+        assert!(!cache.exists());
+        assert!(!done_tmp.exists());
+        assert!(trash_dir.join("dl.bin").is_file());
+        assert!(trash_dir.join("ok.tmp").is_file());
+        assert!(fail_tmp.is_file());
+
+        // Rescan workspace & refresh overview, shell, reclaimable bytes, and stats.
+        let refreshed_scan = scan_workspace(&workspace);
+        let refreshed_overview_data = build_cleanup_overview(
+            &workspace,
+            &refreshed_scan.tasks,
+            refreshed_scan.tasks.len(),
+        );
+        let refreshed_reclaimable =
+            task_cleanup_plan(&refreshed_scan.tasks, &CleanupOptions::default())
+                .candidates
+                .into_iter()
+                .fold(HashMap::new(), |mut map, candidate| {
+                    if let Some(id) = candidate.task_id {
+                        *map.entry(id).or_insert(0u64) += candidate.bytes;
+                    }
+                    map
+                });
+        shell.replace_scan(refreshed_scan, refreshed_reclaimable);
+        state.finish_loading(refreshed_overview_data);
+
+        assert_eq!(shell.reclaimable_bytes(), 3);
+        let refreshed_stats = workspace_stats(&workspace, shell.visible_tasks()).stats;
+        assert_eq!(refreshed_stats.global_scratch.cache_bytes, 0);
+        assert_eq!(refreshed_stats.task_bytes.tmp_bytes, 3);
+        let refreshed_overview = state.overview.as_ref().unwrap();
+        assert_eq!(refreshed_overview.total_summary.total_count, 1);
+        assert_eq!(refreshed_overview.total_summary.total_bytes, 3);
+        assert_eq!(refreshed_overview.global_summary.total_count, 0);
+        assert_eq!(state.confirmation_summary().total_count, 1);
+        assert!(state.selected.contains(&fail_tmp));
     }
 }
