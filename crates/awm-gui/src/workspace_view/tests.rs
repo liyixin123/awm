@@ -795,3 +795,61 @@ fn switching_workspaces_refreshes_tasks_stats_detail_cleanup_and_workflows() {
         "wf-b"
     );
 }
+
+#[test]
+fn workflow_pane_actions_filter_and_reveal_tasks_tagged_with_the_workflow() {
+    use crate::workflows_view::tasks_with_workflow_tag;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let options = workspace_options(root);
+    write_file(
+        root,
+        "workspace/tasks/2026-11-05/fix-a/README.md",
+        "---\ndate: 2026-11-05\nstatus: pending\ntags: [bug-fix]\n---\n# Fix A\n",
+    );
+    write_file(
+        root,
+        "workspace/tasks/2026-10-20/fix-b/README.md",
+        "---\ndate: 2026-10-20\nstatus: completed\ntags: [Bug-Fix, api]\n---\n# Fix B\n",
+    );
+    write_file(
+        root,
+        "workspace/tasks/2026-11-06/other/README.md",
+        "---\ndate: 2026-11-06\nstatus: pending\n---\n# Other\n",
+    );
+    write_file(
+        root,
+        "workspace/workflows/bug-fix/workflow.md",
+        "# Bug Fix\n",
+    );
+
+    let mut shell = Shell::new("2026-11".parse().unwrap());
+    reload(&mut shell, &options);
+
+    // Related Tasks come from the whole loaded scan, matched case-insensitively.
+    let related = tasks_with_workflow_tag(shell.all_tasks(), "bug-fix");
+    assert_eq!(
+        related
+            .iter()
+            .map(|task| task.id.as_str())
+            .collect::<Vec<_>>(),
+        ["trace:2026-11-05/fix-a", "trace:2026-10-20/fix-b"]
+    );
+
+    // "Filter Tasks" drills down to the workflow tag while keeping the month filter.
+    shell.drill_down_to_tag("bug-fix");
+    assert_eq!(shell.task_count(), 1);
+    assert_eq!(shell.visible_task(0).unwrap().id, "trace:2026-11-05/fix-a");
+
+    // "Reveal Task" clears filters and selects the Task so it stays visible.
+    shell.update_filter(|filter| {
+        filter.month = None;
+        filter.tags.clear();
+        filter.untagged = false;
+    });
+    shell.select("trace:2026-10-20/fix-b");
+    // Newest-first: `other` (11-06), `fix-a` (11-05), `fix-b` (10-20).
+    assert_eq!(shell.selected_index(), Some(2));
+    assert_eq!(shell.selected().unwrap().title, "Fix B");
+}

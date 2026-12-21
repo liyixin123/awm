@@ -84,6 +84,16 @@ impl Shell {
         self.scan.as_ref()?.tasks.get(task_index)
     }
 
+    /// Every Task in the loaded scan, ignoring the active filters.
+    pub fn all_tasks(&self) -> &[TaskSummary] {
+        self.scan.as_ref().map_or(&[][..], |scan| &scan.tasks)
+    }
+
+    /// The selected Task's index within the visible list, if it is visible.
+    pub fn selected_index(&self) -> Option<usize> {
+        self.selected_index
+    }
+
     pub fn filter(&self) -> &TaskFilter {
         &self.filter
     }

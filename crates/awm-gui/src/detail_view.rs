@@ -520,7 +520,7 @@ fn clipboard_path(path: &std::path::Path) -> String {
     plain_path(path).to_string_lossy().into_owned()
 }
 
-fn open_task_directory(path: &std::path::Path, cx: &gpui::App) -> Option<&'static str> {
+pub(crate) fn open_task_directory(path: &std::path::Path, cx: &gpui::App) -> Option<&'static str> {
     #[cfg(windows)]
     {
         let _ = cx;
@@ -591,7 +591,7 @@ fn temporary_artifacts(
         }))
 }
 
-fn document(id: SharedString, source: SharedString) -> TextView {
+pub(crate) fn document(id: SharedString, source: SharedString) -> TextView {
     let source = match strip_yaml_frontmatter(&source) {
         Some(body) => SharedString::from(body.to_owned()),
         None => source,

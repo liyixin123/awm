@@ -30,10 +30,14 @@ use crate::{
         CleanupViewState,
     },
     date_filter::{date_trigger_label, DateFilterMenu, DateMenuMode, MonthStep},
-    detail_view::DetailView,
+    detail_view::{open_task_directory, DetailView},
+    preview::exact_path,
     shell::Shell,
     tag_ui::task_row_tags,
-    workflows_view::{load_workflow_templates, run_instantiate_job, WorkflowsViewState},
+    workflows_view::{
+        load_workflow_document, load_workflow_templates, tasks_with_workflow_tag,
+        WorkflowsViewState,
+    },
     workspace_dialog::{persist_active_workspace, WorkspaceDialog},
 };
 
@@ -215,7 +219,6 @@ impl WorkspaceView {
         if self.loading
             || self.editing_task
             || self.cleanup.is_executing()
-            || self.workflows.is_instantiating()
             || self.detail.read(cx).is_editing_body()
         {
             self.refresh_queued = true;
@@ -397,7 +400,6 @@ impl WorkspaceView {
             Ok(config) => {
                 self.workspace_config = config;
                 self.cleanup.dismiss_result();
-                self.workflows.dismiss_feedback();
                 self.refresh(true, cx);
             }
             Err(error) => {
@@ -574,14 +576,14 @@ impl WorkspaceView {
         }
     }
 
-    pub(crate) fn toggle_workflows_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_workflows_panel(&mut self, cx: &mut Context<Self>) {
         if self.workflows.is_open() {
             self.workflows.close();
             cx.notify();
         } else {
             self.cleanup.close();
             self.workflows.open();
-            self.refresh_workflows_panel(window, cx);
+            self.refresh_workflows_panel(cx);
         }
     }
 
@@ -608,6 +610,7 @@ impl WorkspaceView {
             let scan = job.await;
             let _ = view.update(cx, |view, cx| {
                 view.workflows.finish_loading(scan);
+                view.reload_workflow_document(cx);
                 cx.notify();
             });
         });
@@ -615,7 +618,7 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    pub(crate) fn refresh_workflows_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_workflows_panel(&mut self, cx: &mut Context<Self>) {
         if !self.workflows.is_open() {
             return;
         }
@@ -627,77 +630,98 @@ impl WorkspaceView {
         let job = cx
             .background_executor()
             .spawn(async move { load_workflow_templates(&workspace) });
-        let task = cx.spawn_in(window, async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let scan = job.await;
-            let _ = cx.update(|window, cx| {
-                view.update(cx, |view, cx| {
-                    view.workflows.finish_loading(scan);
-                    view.workflows.ensure_form(window, cx);
-                    cx.notify();
-                })
+            let _ = view.update(cx, |view, cx| {
+                view.workflows.finish_loading(scan);
+                view.reload_workflow_document(cx);
+                cx.notify();
             });
         });
         self.workflows.set_loading(task);
         cx.notify();
     }
 
-    pub(crate) fn select_workflow_template(
-        &mut self,
-        id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.workflows.select_template(id, window, cx);
-        cx.notify();
-    }
-
-    pub(crate) fn dismiss_workflow_feedback(&mut self, cx: &mut Context<Self>) {
-        self.workflows.dismiss_feedback();
-        cx.notify();
-    }
-
-    pub(crate) fn submit_workflow_instantiate(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.workflows.is_instantiating() || self.loading {
-            return;
-        }
-        let Some(workspace) = self.workspace.clone() else {
-            self.workflows
-                .set_error("Workspace repository is unavailable.".into());
-            cx.notify();
+    /// Re-read the selected workflow's `workflow.md` for the preview pane.
+    fn reload_workflow_document(&mut self, cx: &mut Context<Self>) {
+        let Some(template) = self.workflows.selected_template().cloned() else {
             return;
         };
-        let Some(input) = self.workflows.read_form_input(cx) else {
-            self.workflows
-                .set_error("Select a workflow template first.".into());
-            cx.notify();
-            return;
-        };
-        self.workflows.begin_instantiate();
-        cx.notify();
-
+        self.workflows.begin_document_load();
+        let template_id = template.id.clone();
         let job = cx
             .background_executor()
-            .spawn(async move { run_instantiate_job(workspace, input) });
-        cx.spawn_in(window, async move |view, cx| {
-            let (result, scan) = job.await;
-            let _ = cx.update(|window, cx| {
-                view.update(cx, |view, cx| {
-                    if view.workflows.finish_instantiate(result) {
-                        view.workflows.finish_loading(scan);
-                        view.workflows.ensure_form(window, cx);
-                    }
-                    if std::mem::take(&mut view.refresh_queued) {
-                        view.refresh(false, cx);
-                    }
-                    cx.notify();
-                })
+            .spawn(async move { load_workflow_document(&template) });
+        cx.spawn(async move |view, cx| {
+            let document = job.await;
+            let _ = view.update(cx, |view, cx| {
+                view.workflows.finish_document_load(&template_id, document);
+                cx.notify();
             });
         })
         .detach();
+    }
+
+    pub(crate) fn select_workflow_template(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.workflows.select_template(id) {
+            self.reload_workflow_document(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn dismiss_workflow_notice(&mut self, cx: &mut Context<Self>) {
+        self.workflows.dismiss_notice();
+        cx.notify();
+    }
+
+    /// Open the selected workflow's directory in the system file manager.
+    pub(crate) fn open_workflow_folder(
+        &mut self,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let message = if exact_path(&path) && path.is_dir() {
+            open_task_directory(&path, cx)
+        } else {
+            Some("Workflow directory is unavailable")
+        };
+        match message {
+            Some(message) => self.workflows.set_notice(message.to_owned()),
+            None => self.workflows.dismiss_notice(),
+        }
+        cx.notify();
+    }
+
+    /// Close the Workflows pane, filter the Task list to `tag`, and switch back to it.
+    pub(crate) fn filter_tasks_by_workflow_tag(&mut self, tag: String, cx: &mut Context<Self>) {
+        self.workflows.close();
+        self.cleanup.close();
+        self.shell.drill_down_to_tag(&tag);
+        self.after_filter_change(cx);
+        cx.notify();
+    }
+
+    /// Close the Workflows pane, clear filters so `task_id` is visible, select it,
+    /// and scroll the Task list to it.
+    pub(crate) fn reveal_workflow_task(&mut self, task_id: String, cx: &mut Context<Self>) {
+        self.workflows.close();
+        self.cleanup.close();
+        self.shell.update_filter(|filter| {
+            filter.month = None;
+            filter.date_range = None;
+            filter.statuses.clear();
+            filter.query = None;
+            filter.tags.clear();
+            filter.untagged = false;
+            filter.has_tmp = false;
+        });
+        self.shell.select(&task_id);
+        self.after_filter_change(cx);
+        if let Some(index) = self.shell.selected_index() {
+            self.scroll
+                .scroll_to_item_strict(index, ScrollStrategy::Nearest);
+        }
+        cx.notify();
     }
 
     pub(crate) fn close_cleanup_plan(&mut self, cx: &mut Context<Self>) {
@@ -900,7 +924,18 @@ impl WorkspaceView {
     }
 
     fn workflows_pane(&self, cx: &mut Context<Self>) -> AnyElement {
-        self.workflows.render_pane(self.workspace.as_deref(), cx)
+        let related_tasks: Vec<TaskSummary> = self
+            .workflows
+            .selected_workflow_id()
+            .map(|workflow_id| {
+                tasks_with_workflow_tag(self.shell.all_tasks(), workflow_id)
+                    .into_iter()
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.workflows
+            .render_pane(self.workspace.as_deref(), &related_tasks, cx)
     }
 
     fn workspace_switcher(&self, cx: &Context<Self>) -> impl gpui::IntoElement {
@@ -1369,10 +1404,7 @@ impl WorkspaceView {
 }
 
 impl Render for WorkspaceView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        if self.workflows.is_open() {
-            self.workflows.ensure_form(window, cx);
-        }
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         v_flex()
             .size_full()
             .bg(cx.theme().background)
