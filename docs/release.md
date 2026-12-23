@@ -69,7 +69,7 @@ python scripts/local_release.py formal --allow-release-edits --execute <PREVIEW_
 
 1. `git add Cargo.toml Cargo.lock ChangeLog.md`，提交信息套用模板：`chore(release): 发布 v0.2.4`；
 2. 在该提交上创建 **annotated tag** `v0.2.4`。消息风格与现有 tag 保持一致，先 `git cat-file tag v0.2.3` 核对再写（现行惯例为单行「发布 vX.Y.Z」）；
-3. 历史惯例：**tag 仅保留本地，不推送**。`output/` 中的历史安装包同样留在原地，不做清理。
+3. 推送发版提交与 tag 至远端（如 `git push origin main && git push origin v0.2.4`）。`output/` 中的历史安装包留在原地，不做清理。
 
 ## 3. 分发约定
 
