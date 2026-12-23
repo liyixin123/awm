@@ -940,6 +940,9 @@ fn check_existing_ancestors(path: &Path) -> Result<(), WorkflowTemplateError> {
         match fs::symlink_metadata(ancestor) {
             Ok(meta) => {
                 if is_symlink_or_reparse(&meta) {
+                    if is_system_root_symlink(ancestor) {
+                        continue;
+                    }
                     return Err(WorkflowTemplateError::new(
                         "unsafe_path",
                         Some(ancestor),
@@ -968,6 +971,24 @@ fn check_existing_ancestors(path: &Path) -> Result<(), WorkflowTemplateError> {
         }
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn is_system_root_symlink(path: &Path) -> bool {
+    let expected_target = match path.to_str() {
+        Some("/var") => "private/var",
+        Some("/tmp") => "private/tmp",
+        Some("/etc") => "private/etc",
+        _ => return false,
+    };
+    fs::read_link(path).is_ok_and(|target| {
+        target == Path::new(expected_target) || target == Path::new("/").join(expected_target)
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_system_root_symlink(_path: &Path) -> bool {
+    false
 }
 
 fn is_inside_or_same(candidate: &Path, base: &Path) -> bool {
