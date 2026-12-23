@@ -35,9 +35,11 @@ mod trace;
 
 pub use body_edit::{update_task_body, BodyEditResult};
 pub use cleanup::{
-    cleanup_plan, execute_cleanup, execute_cleanup_with, task_cleanup_plan, workspace_cleanup_plan,
-    CleanupCandidate, CleanupExecutionResult, CleanupItemResult, CleanupItemStatus, CleanupOptions,
-    CleanupPlan, CleanupSafety,
+    cleanup_plan, execute_cleanup, execute_cleanup_batch_with, execute_cleanup_with,
+    execute_cleanup_with_progress, task_cleanup_plan, task_reclaimable_bytes,
+    workspace_cleanup_plan, CleanupCandidate, CleanupExecutionResult, CleanupItemResult,
+    CleanupItemStatus, CleanupOptions, CleanupPlan, CleanupProgress, CleanupSafety,
+    TaskReclaimableSummary,
 };
 pub use date_range::DateRange;
 pub use detail::{resolve_task, task_context, task_overview_file, TaskContext, TaskResolveError};

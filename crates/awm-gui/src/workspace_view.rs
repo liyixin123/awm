@@ -1,8 +1,13 @@
-use std::{collections::HashMap, ops::Range, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use awm_core::{
-    scan_workspace, task_cleanup_plan, update_task_body, update_task_status, update_task_tags,
-    workspace_stats, CleanupCandidate, CleanupOptions, MetadataEditError, Month, ScanResult,
+    scan_workspace, task_reclaimable_bytes, update_task_body, update_task_status, update_task_tags,
+    workspace_stats, CleanupCandidate, CleanupProgress, MetadataEditError, Month, ScanResult,
     TagEditOp, TagGroupStats, TaskFilter, TaskStatus, TaskSummary, Workspace, WorkspaceConfig,
     WorkspaceError, WorkspaceOptions,
 };
@@ -27,7 +32,7 @@ use gpui_component::{
 use crate::{
     cleanup_view::{
         build_cleanup_overview, execute_cleanup_candidates, render_confirmation_dialog,
-        CleanupViewState,
+        CleanupSafetyFilter, CleanupSort, CleanupViewState,
     },
     date_filter::{date_trigger_label, DateFilterMenu, DateMenuMode, MonthStep},
     detail_view::{open_task_directory, DetailView},
@@ -133,7 +138,7 @@ pub struct WorkspaceView {
     shell: Shell,
     date_menu: DateFilterMenu,
     detail: Entity<DetailView>,
-    cleanup: CleanupViewState,
+    pub(crate) cleanup: CleanupViewState,
     workflows: WorkflowsViewState,
     tags: tags::TagPanels,
     editing_task: bool,
@@ -149,8 +154,9 @@ pub struct WorkspaceView {
     refresh_on_activation: bool,
     focus: FocusHandle,
     search: Entity<InputState>,
+    cleanup_search: Entity<InputState>,
     scroll: UniformListScrollHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl WorkspaceView {
@@ -173,6 +179,15 @@ impl WorkspaceView {
                 );
             }
         });
+        let cleanup_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter groups…"));
+        let cleanup_search_change =
+            cx.subscribe(&cleanup_search, |view: &mut Self, input, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = input.read(cx).value().to_string();
+                    view.cleanup.set_search_query(query);
+                    cx.notify();
+                }
+            });
         let activation = cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
                 view.refresh_on_activation = true;
@@ -206,8 +221,9 @@ impl WorkspaceView {
             refresh_on_activation: false,
             focus,
             search,
+            cleanup_search,
             scroll: UniformListScrollHandle::new(),
-            _subscriptions: [search_change, activation],
+            _subscriptions: [search_change, cleanup_search_change, activation],
         };
         view.refresh(false, cx);
         view
@@ -701,9 +717,9 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Close the Workflows pane, clear filters so `task_id` is visible, select it,
-    /// and scroll the Task list to it.
-    pub(crate) fn reveal_workflow_task(&mut self, task_id: String, cx: &mut Context<Self>) {
+    /// Close Cleanup Plan / Workflows, clear filters so `task_id` is visible,
+    /// select it, and scroll the Task list to it.
+    pub(crate) fn reveal_task(&mut self, task_id: String, cx: &mut Context<Self>) {
         self.workflows.close();
         self.cleanup.close();
         self.shell.update_filter(|filter| {
@@ -724,6 +740,10 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    pub(crate) fn reveal_workflow_task(&mut self, task_id: String, cx: &mut Context<Self>) {
+        self.reveal_task(task_id, cx);
+    }
+
     pub(crate) fn close_cleanup_plan(&mut self, cx: &mut Context<Self>) {
         if self.cleanup.is_open() {
             self.cleanup.close();
@@ -740,6 +760,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
+        let generation = self.cleanup.next_load_generation();
         let visible_tasks: Vec<TaskSummary> = self.shell.visible_tasks().cloned().collect();
         let total_task_count = self.shell.total_task_count();
         let job = cx.background_executor().spawn(async move {
@@ -748,24 +769,67 @@ impl WorkspaceView {
         let task = cx.spawn(async move |view, cx| {
             let overview = job.await;
             let _ = view.update(cx, |view, cx| {
-                view.cleanup.finish_loading(overview);
-                cx.notify();
+                if view.cleanup.finish_loading_gen(generation, overview) {
+                    cx.notify();
+                }
             });
         });
         self.cleanup.set_loading(task);
         cx.notify();
     }
 
-    pub(crate) fn set_cleanup_item_selected(
+    pub(crate) fn set_cleanup_sort(&mut self, sort: CleanupSort, cx: &mut Context<Self>) {
+        self.cleanup.set_sort(sort);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_cleanup_safety_filter(
         &mut self,
-        path: std::path::PathBuf,
+        filter: CleanupSafetyFilter,
+        cx: &mut Context<Self>,
+    ) {
+        self.cleanup.toggle_safety_filter(filter);
+        cx.notify();
+    }
+
+    pub(crate) fn select_cleanup_group(&mut self, group_id: &str, cx: &mut Context<Self>) {
+        self.cleanup.select_group(group_id);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_cleanup_dir_expanded(
+        &mut self,
+        group_index: usize,
+        node_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.cleanup.toggle_dir_expanded(group_index, node_index);
+        cx.notify();
+    }
+
+    pub(crate) fn set_cleanup_file_selected(
+        &mut self,
+        file_index: usize,
         selected: bool,
         cx: &mut Context<Self>,
     ) {
         if self.cleanup.is_executing() {
             return;
         }
-        self.cleanup.set_item_selected(path, selected);
+        self.cleanup.set_file_selected(file_index, selected);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_cleanup_tree_node(
+        &mut self,
+        group_index: usize,
+        node_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cleanup.is_executing() {
+            return;
+        }
+        self.cleanup.toggle_node_selection(group_index, node_index);
         cx.notify();
     }
 
@@ -774,6 +838,35 @@ impl WorkspaceView {
             return;
         }
         self.cleanup.toggle_group(group_id);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_cleanup_warnings(&mut self, cx: &mut Context<Self>) {
+        self.cleanup.toggle_warnings();
+        cx.notify();
+    }
+
+    pub(crate) fn dismiss_cleanup_notice(&mut self, cx: &mut Context<Self>) {
+        self.cleanup.dismiss_notice();
+        cx.notify();
+    }
+
+    pub(crate) fn open_cleanup_group_directory(&mut self, group_id: &str, cx: &mut Context<Self>) {
+        let Some(path) = self.cleanup.selected_group_open_dir(group_id) else {
+            self.cleanup
+                .set_notice("Cleanup directory is unavailable".into());
+            cx.notify();
+            return;
+        };
+        let message = if exact_path(&path) && path.is_dir() {
+            open_task_directory(&path, cx)
+        } else {
+            Some("Cleanup directory is unavailable")
+        };
+        match message {
+            Some(message) => self.cleanup.set_notice(message.to_owned()),
+            None => self.cleanup.dismiss_notice(),
+        }
         cx.notify();
     }
 
@@ -887,14 +980,49 @@ impl WorkspaceView {
         let Some(workspace) = self.workspace.clone() else {
             return false;
         };
-        self.cleanup.begin_execution();
+        let total_candidates = candidates.len();
+        let progress_state = Arc::new(Mutex::new(CleanupProgress {
+            completed: 0,
+            total: total_candidates,
+            reclaimed_bytes: 0,
+        }));
+        self.cleanup.begin_execution(total_candidates);
         cx.notify();
 
+        let worker_progress = progress_state.clone();
         let job = cx.background_executor().spawn(async move {
-            let result = execute_cleanup_candidates(&workspace, &candidates);
+            let result = execute_cleanup_candidates(&workspace, &candidates, |progress| {
+                if let Ok(mut slot) = worker_progress.lock() {
+                    *slot = progress;
+                }
+            });
             let snapshot = scan_snapshot(workspace);
             (result, snapshot)
         });
+        let poll_progress = progress_state;
+        cx.spawn(async move |view, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+            let snapshot = poll_progress.lock().ok().map(|guard| *guard);
+            let keep_polling = view
+                .update(cx, |view, cx| {
+                    if !view.cleanup.is_executing() {
+                        return false;
+                    }
+                    if let Some(progress) = snapshot {
+                        if view.cleanup.update_progress(progress) {
+                            cx.notify();
+                        }
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if !keep_polling {
+                break;
+            }
+        })
+        .detach();
         cx.spawn(async move |view, cx| {
             let (result, snapshot) = job.await;
             let _ = view.update(cx, |view, cx| {
@@ -919,8 +1047,12 @@ impl WorkspaceView {
     }
 
     fn cleanup_pane(&self, cx: &mut Context<Self>) -> AnyElement {
-        self.cleanup
-            .render_pane(self.workspace.as_deref(), self.can_edit_task(), cx)
+        self.cleanup.render_pane(
+            self.workspace.as_deref(),
+            self.can_edit_task(),
+            &self.cleanup_search,
+            cx,
+        )
     }
 
     fn workflows_pane(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1404,7 +1536,11 @@ impl WorkspaceView {
 }
 
 impl Render for WorkspaceView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        if self.cleanup.take_reset_search_input() {
+            self.cleanup_search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
         v_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -1470,24 +1606,15 @@ fn metadata_edit_message(error: &MetadataEditError) -> String {
 fn scan_snapshot(workspace: Arc<Workspace>) -> WorkspaceSnapshot {
     let mut scan = scan_workspace(&workspace);
     let tag_catalog = workspace_stats(&workspace, &scan.tasks).tag_catalog();
-    let cleanup = task_cleanup_plan(
-        scan.tasks.iter().filter(|task| task.tmp_bytes > 0),
-        &CleanupOptions::default(),
-    );
-    let mut reclaimable_by_task = HashMap::new();
-    for candidate in cleanup.candidates {
-        if let Some(id) = candidate.task_id {
-            let bytes = reclaimable_by_task.entry(id).or_insert(0u64);
-            *bytes = bytes.saturating_add(candidate.bytes);
-        }
-    }
+    let reclaimable = task_reclaimable_bytes(scan.tasks.iter().filter(|task| task.tmp_bytes > 0));
+    let reclaimable_by_task = reclaimable.bytes_by_task;
     let config = Workspace::config_path()
         .as_deref()
         .and_then(|path| WorkspaceConfig::load(path).ok())
         .unwrap_or_default();
     let env_override = Workspace::env_override();
     scan.warnings.extend(workspace.warnings.iter().cloned());
-    scan.warnings.extend(cleanup.warnings);
+    scan.warnings.extend(reclaimable.warnings);
     scan.warnings.sort();
     scan.warnings.dedup();
     WorkspaceSnapshot {

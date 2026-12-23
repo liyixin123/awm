@@ -1,6 +1,7 @@
 use awm_core::{
-    cleanup_plan, execute_cleanup_with, scan_workspace, workspace_cleanup_plan, CleanupCandidate,
-    CleanupItemStatus, CleanupOptions, CleanupSafety, Workspace,
+    cleanup_plan, execute_cleanup_batch_with, execute_cleanup_with, scan_workspace,
+    task_cleanup_plan, task_reclaimable_bytes, workspace_cleanup_plan, CleanupCandidate,
+    CleanupItemStatus, CleanupOptions, CleanupProgress, CleanupSafety, Workspace,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -640,4 +641,387 @@ fn workspace_cleanup_plan_combines_global_scratch_with_supplied_tasks() {
         ]
     );
     assert_eq!(plan.total_reclaimable_bytes, 15);
+}
+
+#[test]
+fn batch_cleanup_coalesces_clean_subdirectories_and_keeps_scratch_roots() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("repo");
+    let done = repo.join("tasks/2026-12-01/done");
+    write(
+        &done,
+        "README.md",
+        "# Done\n- **Date**: 2026-12-01\n- **Status**: completed\n",
+    );
+    write(&done, "tmp/bundle/nested/a.tmp", "12345");
+    write(&done, "tmp/bundle/b.tmp", "123");
+    write(&done, "tmp/root_leaf.tmp", "12");
+    write(&done, "runs/r1/scratch/stage/step.bin", "123456");
+    write(&repo, "cache/dl/part1.bin", "1234");
+    write(&repo, "cache/dl/part2.bin", "12345");
+
+    let workspace = Workspace {
+        trace_root: Some(repo.join("tasks")),
+        ..Workspace::default()
+    };
+    let plan = cleanup_plan(&workspace, &CleanupOptions::default());
+    assert_eq!(plan.candidates.len(), 6);
+
+    let trash_dir = fixture.path().join("trash");
+    fs::create_dir_all(&trash_dir).unwrap();
+    let mut batch_calls: Vec<Vec<PathBuf>> = Vec::new();
+    let mut single_calls: Vec<PathBuf> = Vec::new();
+    let mut progress: Vec<CleanupProgress> = Vec::new();
+
+    let result = execute_cleanup_batch_with(
+        &workspace,
+        &plan.candidates,
+        |paths| {
+            batch_calls.push(paths.iter().map(|p| p.to_path_buf()).collect());
+            for (idx, path) in paths.iter().enumerate() {
+                let name = format!(
+                    "batch_{}_{}",
+                    batch_calls.len(),
+                    path.file_name().unwrap().to_string_lossy()
+                );
+                fs::rename(path, trash_dir.join(format!("{idx}_{name}")))
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        },
+        |path| {
+            single_calls.push(path.to_path_buf());
+            Ok(())
+        },
+        |p| progress.push(p),
+    );
+
+    assert_eq!(result.removed_count, 6);
+    assert_eq!(result.skipped_count, 0);
+    assert_eq!(result.failed_count, 0);
+    assert_eq!(result.reclaimed_bytes, 25);
+    assert!(single_calls.is_empty());
+    assert_eq!(batch_calls.len(), 1);
+    let moved = &batch_calls[0];
+    assert_eq!(moved.len(), 4);
+    assert!(moved.contains(&repo.join("cache/dl")));
+    assert!(moved.contains(&done.join("runs/r1/scratch/stage")));
+    assert!(moved.contains(&done.join("tmp/bundle")));
+    assert!(moved.contains(&done.join("tmp/root_leaf.tmp")));
+
+    // Scratch roots stay intact, while nested coalesced directories leave no empty skeleton.
+    assert!(repo.join("cache").is_dir());
+    assert!(!repo.join("cache/dl").exists());
+    assert!(done.join("tmp").is_dir());
+    assert!(!done.join("tmp/bundle").exists());
+    assert!(done.join("runs/r1/scratch").is_dir());
+    assert!(!done.join("runs/r1/scratch/stage").exists());
+
+    let last = progress.last().copied().unwrap();
+    assert_eq!(
+        last,
+        CleanupProgress {
+            completed: 6,
+            total: 6,
+            reclaimed_bytes: 25,
+        }
+    );
+}
+
+#[test]
+fn batch_cleanup_declines_coalescing_for_unselected_and_protected_entries() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("repo");
+    let done = repo.join("tasks/2026-12-02/done");
+    write(
+        &done,
+        "README.md",
+        "# Done\n- **Date**: 2026-12-02\n- **Status**: completed\n",
+    );
+    let keep = write(&done, "tmp/partial/keep.tmp", "keep");
+    let sel_partial = write(&done, "tmp/partial/del.tmp", "123");
+    let sel_clean_sub = write(&done, "tmp/partial/clean_sub/x.tmp", "1234");
+    // Empty protected directory inside a wholly selected directory must refuse coalescing.
+    let sel_with_empty_raw = write(&done, "tmp/protected_empty/a.tmp", "12");
+    fs::create_dir_all(done.join("tmp/protected_empty/RAW")).unwrap();
+    // Newly created unselected file after planning must also refuse coalescing.
+    let sel_stale_dir = write(&done, "tmp/stale/a.tmp", "12345");
+
+    let workspace = Workspace {
+        trace_root: Some(repo.join("tasks")),
+        ..Workspace::default()
+    };
+    let mut plan = cleanup_plan(&workspace, &CleanupOptions::default());
+    plan.candidates.retain(|c| c.path != keep);
+    write(&done, "tmp/stale/new_unselected.tmp", "stay");
+
+    let seen_targets = std::cell::RefCell::new(Vec::<PathBuf>::new());
+    let result = execute_cleanup_batch_with(
+        &workspace,
+        &plan.candidates,
+        |paths| {
+            seen_targets
+                .borrow_mut()
+                .extend(paths.iter().map(|p| p.to_path_buf()));
+            Ok(())
+        },
+        |path| {
+            seen_targets.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        },
+        |_| {},
+    );
+    let seen_targets = seen_targets.into_inner();
+
+    assert_eq!(result.removed_count, 4);
+    assert_eq!(result.failed_count, 0);
+    // Clean nested child coalesces; dirty/protected/stale parents fall back to leaf files.
+    assert!(seen_targets.contains(&done.join("tmp/partial/clean_sub")));
+    assert!(seen_targets.contains(&sel_partial));
+    assert!(seen_targets.contains(&sel_with_empty_raw));
+    assert!(seen_targets.contains(&sel_stale_dir));
+    assert!(!seen_targets.contains(&done.join("tmp/partial")));
+    assert!(!seen_targets.contains(&done.join("tmp/protected_empty")));
+    assert!(!seen_targets.contains(&done.join("tmp/stale")));
+    assert!(!seen_targets.contains(&sel_clean_sub));
+    assert!(keep.exists());
+    assert!(done.join("tmp/protected_empty/RAW").is_dir());
+    assert!(done.join("tmp/stale/new_unselected.tmp").exists());
+}
+
+#[test]
+fn batch_cleanup_falls_back_to_single_and_unpacks_failed_coalesced_directory() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("repo");
+    let done = repo.join("tasks/2026-12-03/done");
+    write(
+        &done,
+        "README.md",
+        "# Done\n- **Date**: 2026-12-03\n- **Status**: completed\n",
+    );
+    let ok_in_dir = write(&done, "tmp/bundle/ok.tmp", "1234");
+    let locked_in_dir = write(&done, "tmp/bundle/locked.tmp", "12345");
+    let sibling = write(&done, "tmp/sibling.tmp", "12");
+
+    let workspace = Workspace {
+        trace_root: Some(repo.join("tasks")),
+        ..Workspace::default()
+    };
+    let plan = cleanup_plan(&workspace, &CleanupOptions::default());
+    let trash_dir = fixture.path().join("trash");
+    fs::create_dir_all(&trash_dir).unwrap();
+
+    let mut batch_failed = false;
+    let mut single_calls = Vec::new();
+    let mut progress = Vec::new();
+    let result = execute_cleanup_batch_with(
+        &workspace,
+        &plan.candidates,
+        |_| {
+            batch_failed = true;
+            Err("batch failed".into())
+        },
+        |path| {
+            single_calls.push(path.to_path_buf());
+            if path == done.join("tmp/bundle") {
+                return Err("directory locked".into());
+            }
+            if path == locked_in_dir {
+                return Err("file locked".into());
+            }
+            fs::rename(path, trash_dir.join(path.file_name().unwrap())).map_err(|e| e.to_string())
+        },
+        |p| progress.push(p),
+    );
+
+    assert!(batch_failed);
+    assert!(single_calls.contains(&done.join("tmp/bundle")));
+    assert!(single_calls.contains(&ok_in_dir));
+    assert!(single_calls.contains(&locked_in_dir));
+    assert!(single_calls.contains(&sibling));
+
+    assert_eq!(result.removed_count, 2);
+    assert_eq!(result.failed_count, 1);
+    assert_eq!(result.reclaimed_bytes, 6);
+    assert!(!ok_in_dir.exists());
+    assert!(!sibling.exists());
+    assert!(locked_in_dir.exists());
+
+    let locked_item = result
+        .items
+        .iter()
+        .find(|item| item.path == locked_in_dir)
+        .unwrap();
+    assert_eq!(locked_item.status, CleanupItemStatus::Failed);
+    assert_eq!(locked_item.error.as_deref(), Some("file locked"));
+    assert_eq!(
+        progress.last().copied().unwrap(),
+        CleanupProgress {
+            completed: 3,
+            total: 3,
+            reclaimed_bytes: 6,
+        }
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn batch_cleanup_refuses_coalescing_when_subtree_contains_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("repo");
+    let done = repo.join("tasks/2026-12-04/done");
+    write(
+        &done,
+        "README.md",
+        "# Done\n- **Date**: 2026-12-04\n- **Status**: completed\n",
+    );
+    let real_file = write(&done, "tmp/mixed/a.tmp", "123");
+    let outside = write(fixture.path(), "outside/secret.txt", "keep");
+    symlink(&outside, done.join("tmp/mixed/link.txt")).unwrap();
+
+    let workspace = Workspace {
+        trace_root: Some(repo.join("tasks")),
+        ..Workspace::default()
+    };
+    let plan = cleanup_plan(&workspace, &CleanupOptions::default());
+    let seen = std::cell::RefCell::new(Vec::<PathBuf>::new());
+    let result = execute_cleanup_batch_with(
+        &workspace,
+        &plan.candidates,
+        |paths| {
+            seen.borrow_mut()
+                .extend(paths.iter().map(|p| p.to_path_buf()));
+            Ok(())
+        },
+        |path| {
+            seen.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        },
+        |_| {},
+    );
+    let seen = seen.into_inner();
+    assert_eq!(result.removed_count, 1);
+    assert_eq!(seen, vec![real_file]);
+    assert!(outside.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn batch_cleanup_refuses_coalescing_when_subtree_contains_junction() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("repo");
+    let done = repo.join("tasks/2026-12-04/done");
+    write(
+        &done,
+        "README.md",
+        "# Done\n- **Date**: 2026-12-04\n- **Status**: completed\n",
+    );
+    let real_file = write(&done, "tmp/mixed/a.tmp", "123");
+    let outside_dir = fixture.path().join("outside");
+    let outside = write(&outside_dir, "secret.txt", "keep");
+    let junction = done.join("tmp/mixed/junc");
+    let output = Command::new("cmd")
+        .raw_arg(format!(
+            "/C mklink /J \"{}\" \"{}\"",
+            junction.display(),
+            outside_dir.display()
+        ))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+
+    let workspace = Workspace {
+        trace_root: Some(repo.join("tasks")),
+        ..Workspace::default()
+    };
+    let plan = cleanup_plan(&workspace, &CleanupOptions::default());
+    let seen = std::cell::RefCell::new(Vec::<PathBuf>::new());
+    let result = execute_cleanup_batch_with(
+        &workspace,
+        &plan.candidates,
+        |paths| {
+            seen.borrow_mut()
+                .extend(paths.iter().map(|p| p.to_path_buf()));
+            Ok(())
+        },
+        |path| {
+            seen.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        },
+        |_| {},
+    );
+    let seen = seen.into_inner();
+    let _ = fs::remove_dir(&junction);
+    assert_eq!(result.removed_count, 1);
+    assert_eq!(seen, vec![real_file]);
+    assert!(outside.exists());
+}
+
+#[test]
+fn task_reclaimable_bytes_matches_task_cleanup_plan() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("repo");
+    let done = repo.join("tasks/2026-12-01/done");
+    write(
+        &done,
+        "README.md",
+        "# Done\n- **Date**: 2026-12-01\n- **Status**: completed\n",
+    );
+    write(&done, "tmp/a.tmp", "12345");
+    write(&done, "tmp/README.md", "protected");
+    write(&done, "runs/01/scratch/b.bin", "1234567");
+    write(&done, "runs/01/scratch/final/keep.md", "protected");
+
+    let archived = repo.join("tasks/2026-12-02/archived");
+    write(
+        &archived,
+        "README.md",
+        "# Archived\n- **Date**: 2026-12-02\n- **Status**: archived\n",
+    );
+    write(&archived, "tmp/c.tmp", "123");
+
+    let active = repo.join("tasks/2026-12-03/active");
+    write(
+        &active,
+        "README.md",
+        "# Active\n- **Date**: 2026-12-03\n- **Status**: in_progress\n",
+    );
+    write(&active, "tmp/wip.tmp", "123456789");
+
+    let workspace = Workspace {
+        trace_root: Some(repo.join("tasks")),
+        ..Workspace::default()
+    };
+    let scan = scan_workspace(&workspace);
+    let lightweight = task_reclaimable_bytes(&scan.tasks);
+    let full = task_cleanup_plan(&scan.tasks, &CleanupOptions::default());
+    let mut expected = std::collections::HashMap::new();
+    for candidate in full.candidates {
+        if let Some(id) = candidate.task_id {
+            *expected.entry(id).or_insert(0u64) += candidate.bytes;
+        }
+    }
+    assert_eq!(lightweight.bytes_by_task, expected);
+    assert_eq!(
+        lightweight
+            .bytes_by_task
+            .get("trace:2026-12-01/done")
+            .copied(),
+        Some(12)
+    );
+    assert_eq!(
+        lightweight
+            .bytes_by_task
+            .get("trace:2026-12-02/archived")
+            .copied(),
+        Some(3)
+    );
+    assert!(!lightweight
+        .bytes_by_task
+        .contains_key("trace:2026-12-03/active"));
 }
