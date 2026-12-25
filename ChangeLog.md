@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
+- feat(workspace): 新增工作区初始化、任务留痕命令与GUI新建工作区入口 (5dd2225)
+- docs(release): 约定发版时同步推送 tag 到远端 (19b983f)
+- chore(ci): 暂时移除 macos-latest 校验仅保留 windows-latest (f93e1cc)
+- fix(workflows): 放行 macOS 系统根软链避免自定义目标路径误拦 (bc6cc08)
+
 ## [0.3.2] - 2026-12-23
 
 ### 清理与性能
