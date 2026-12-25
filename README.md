@@ -89,10 +89,12 @@ just release formal --allow-release-edits --execute PREVIEW_ID
 
 ### 配置工作区（多工作区）
 
-首次打开桌面端若显示 **Workspace unavailable**，点击列表中的 **Configure Workspace…**（或工具栏右侧的设置按钮 / 工作区下拉选择器 → **Manage Workspaces…**）打开 **Workspace Settings** 对话框：
+首次打开桌面端若显示 **Workspace unavailable**，点击列表中的 **Configure Workspace…** 或 **Create New Workspace…**（也可通过工具栏右侧的设置按钮 / 工作区下拉选择器 → **Create New Workspace…** / **Manage Workspaces…**）打开 **Workspace Settings** 对话框。对话框提供 **Add Existing** 与 **Create New** 两个模式标签页：
 
-- **Configured Workspaces**：查看已配置的工作区列表，点击 **Use** 切换当前生效项，或点击移除按钮删除条目。
-- **Add Workspace**：输入可选别名与 `agent-workspace` 仓库路径（须包含 `tasks/`），可点击 **Browse…** 选择目录，路径会实时校验。点击 **Add** 加入列表，或直接点击 **Save & Reload**（或在路径输入框中按 Enter）保存并立即重新加载。
+- **Add Existing**：
+  - **Configured Workspaces**：查看已配置的工作区列表，点击 **Use** 切换当前生效项，或点击移除按钮删除条目。
+  - **Add Workspace**：输入可选别名与 `agent-workspace` 仓库路径（须包含 `tasks/`），可点击 **Browse…** 选择目录，路径会实时校验。点击 **Add** 加入列表，或直接点击 **Save & Reload**（或在路径输入框中按 Enter）保存并立即重新加载。
+- **Create New**：输入可选别名与目标目录（可点击 **Browse…** 选择），默认勾选 **Create sample welcome task**；路径会实时提示新建或已有目录幂等补齐状态。点击 **Create & Open**（或在目标路径输入框中按 Enter）会生成最小通用中文工作区骨架（`AGENTS.md`、`.gitignore`、`config/tags.json`、`docs/`、`templates/`、`workflows/`、`tools/`、`.agents/skills/`、`tasks/`，不覆盖已有文件），登记并设为当前激活工作区后自动重新加载。
 
 配置保存在 macOS、Linux 的 `~/.config/awm/config.toml`（Windows 为 `%APPDATA%\awm\config.toml`），仅管理工作区列表与当前生效项，不会覆写配置文件中的其他无关 TOML 键（当前 AWM 仅持久化工作区配置，不额外保存界面偏好）：
 
@@ -112,18 +114,35 @@ path = "/path/to/personal-workspace"
 
 工具栏的工作区下拉选择器可随时查看当前工作区并切换至其他已配置工作区，切换后任务列表、统计、详情、清理计划与工作流模板会同步刷新。
 
-也可以使用 CLI 管理多个工作区（即使尚未配置任何有效工作区也可运行；均支持 `--json`，别名 `awm workspaces`）：
+也可以使用 CLI 初始化或管理多个工作区（即使尚未配置任何有效工作区也可运行；均支持 `--json`，别名 `awm workspaces`）：
 
 ```sh
+awm workspace init /path/to/new-workspace --name personal --activate --with-sample
+awm workspace init /path/to/new-workspace --dry-run --json
 awm workspace list --json
 awm workspace add /path/to/agent-workspace --name work --activate
 awm workspace use work
 awm workspace remove personal
 ```
 
+`awm workspace init` 默认以幂等不覆写方式生成中文骨架并登记到 `config.toml`（若路径已登记则复用已有条目，仅在指定 `--activate` 时切换为当前激活项）；`--dry-run` 严格只读，既不落盘工作区文件也不修改 `config.toml`。
+
 定位优先级保持为：显式参数 `--workspace <path>` > 环境变量（`AGENT_WORKSPACE_REPO` / `AWM_WORKSPACE` / `AWM_TRACE_ROOT`）> 配置文件中的 `active_workspace` > 当前目录自动发现（含 `tasks/` 与 `workflows/`）。从 AWM 仓库运行 `just run-gui` 时，也可以用上述环境变量临时覆盖配置而不改动配置文件。
 
 GUI 读取仓库中的 `tasks/YYYY-MM-DD/<任务名>/`，默认显示当前月。可用 **All Tasks** 查看其他月份。路径查找顺序见 [V1 数据源与路径定位](./docs/v1-design.md#2-数据源与路径定位)。
+
+### 新建与校验任务留痕
+
+使用 `awm task`（别名 `awm tasks`）创建并校验按日期组织的任务目录：
+
+```sh
+awm task new demo-task --summary "简要说明" --tag 效率基建 --status in_progress --json
+awm task check demo-task --json
+awm task check --all --json
+```
+
+- `awm task new <NAME>`：校验单段目录名安全性，默认使用本地当天日期与带时区 RFC3339 时间戳，优先读取 `templates/trace-readme.md` 渲染 `README.md` 并创建 `raw/`、`tmp/`、`final/`；目标目录已存在时拒绝覆盖（`task_already_exists`）。支持 `--title`、`--summary`、`--tag`（可重复或逗号分隔）、`--status`、`--date`、`--session`。
+- `awm task check [<TARGET> | --all]`：`<TARGET>` 与 `--all` 互斥且必选其一。校验 YAML frontmatter、必填字段、`date` 与父目录一致、规范 `status`、`completed` 非空标签及 `raw/`、`tmp/`、`final/` 目录（字典外标签记为 warning）。任一校验失败返回非零退出码，`--json` 下仍输出 `data` 报告并返回 `error.code = "task_check_failed"`。
 
 ### 更新任务状态
 
@@ -144,7 +163,7 @@ CLI 也接受任务目录或唯一的任务 ID 片段。可设置的状态包括
 - [x] **任务详情与正文编辑**。桌面端可预览 `README.md` 和任务目录下 `final/`、`output/` 中的文本报告，查看 `raw/`、`input/` 中的原始附件，打开或复制任务目录路径，并支持直接编辑 `README.md` 正文（逐字节保留 YAML frontmatter 与原换行/编码）。
 - [x] **标签管理与统计**。从 `config/tags.json` 读取工作流标签定义，支持按标签筛选、查看用量和状态分布。桌面端和 CLI 均可编辑标签，原子更新 `README.md` 中的标签和更新时间。
 - [x] **只读清理计划**。列出任务内 `tmp/`、`runs/*/scratch/` 与工作区根目录 `cache/`、`tmp/` 中的清理候选（含安全等级与大小汇总），支持桌面端清理计划总览查看和 CLI 查询。
-- [x] **CLI 的结构化输出**。`list`、`show`、`stats`、`tags`、`tag`、`status`、`cleanup-plan`/`cleanup`、`workflows` 和 `workspace` 均支持 `--json`。
+- [x] **CLI 的结构化输出**。`list`、`show`、`stats`、`tags`、`tag`、`status`、`task`/`tasks`、`cleanup-plan`/`cleanup`、`workflows` 和 `workspace` 均支持 `--json`。
 - [x] **快捷更新任务状态**。在桌面端和 CLI 中修改状态，写回 `README.md` 的 `status` 和 `updated_at`。桌面端保存后刷新当前列表和统计。
 - [x] **执行安全清理**。支持在桌面端清理计划总览中勾选候选（单选/多选/全选/仅选安全项）并在 CLI 通过 `--execute` 选择清理候选，经明确确认后逐项移入系统回收站，完成后自动刷新清理视图、任务列表与统计。
 - [x] **工作流模板管理**。CLI（`awm workflows list/init`）与桌面端支持发现 `workflows/` 下的模板并替换占位符实例化新工作流目录。

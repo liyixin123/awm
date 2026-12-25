@@ -495,7 +495,27 @@ impl WorkspaceView {
 
     /// Open the dialog that persists the Workspace repository and reloads on save.
     fn open_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = cx.new(|cx| WorkspaceDialog::new(window, cx));
+        self.present_workspace_dialog(false, window, cx);
+    }
+
+    /// Open the Workspace dialog directly on the Create New tab.
+    fn open_create_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.present_workspace_dialog(true, window, cx);
+    }
+
+    fn present_workspace_dialog(
+        &mut self,
+        create_mode: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let settings = cx.new(|cx| {
+            if create_mode {
+                WorkspaceDialog::new_create_mode(window, cx)
+            } else {
+                WorkspaceDialog::new(window, cx)
+            }
+        });
         let initial_focus = std::cell::Cell::new(true);
         let view = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -1103,6 +1123,14 @@ impl WorkspaceView {
                 }
             }
             menu = menu.separator();
+            let create_view = view.clone();
+            menu = menu.item(PopupMenuItem::new("Create New Workspace…").on_click(
+                move |_, window, cx| {
+                    let _ = create_view.update(cx, |view, cx| {
+                        view.open_create_workspace_dialog(window, cx);
+                    });
+                },
+            ));
             let manage_view = view.clone();
             menu.item(
                 PopupMenuItem::new("Manage Workspaces…").on_click(move |_, window, cx| {
@@ -1289,12 +1317,24 @@ impl WorkspaceView {
             )
             .when(configure, |content| {
                 content.child(
-                    Button::new("configure-workspace")
-                        .when(unavailable, |button| button.primary())
-                        .label("Configure Workspace…")
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.open_workspace_dialog(window, cx)
-                        })),
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("configure-workspace")
+                                .when(unavailable, |button| button.primary())
+                                .label("Configure Workspace…")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.open_workspace_dialog(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("create-workspace")
+                                .outline()
+                                .label("Create New Workspace…")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.open_create_workspace_dialog(window, cx)
+                                })),
+                        ),
                 )
             })
             .when(self.shell.offer_all_tasks(), |content| {

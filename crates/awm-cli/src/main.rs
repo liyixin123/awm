@@ -3,6 +3,7 @@ mod show;
 mod stats;
 mod status;
 mod tag;
+mod task_cmd;
 mod workflows;
 mod workspace_cmd;
 
@@ -42,6 +43,9 @@ enum Command {
     Tag(tag::TagArgs),
     /// Update the status of a Task
     Status(status::StatusArgs),
+    /// Create or validate dated Task traces
+    #[command(visible_alias = "tasks")]
+    Task(task_cmd::TaskArgs),
     /// List reclaimable scratch files, or move selected candidates to trash with --execute
     #[command(visible_alias = "cleanup")]
     CleanupPlan(cleanup::CleanupArgs),
@@ -183,6 +187,7 @@ fn main() -> ExitCode {
         Command::Tags(args) => stats::run_tags(&workspace, cli.json, args),
         Command::Tag(args) => tag::run(&workspace, cli.json, args),
         Command::Status(args) => status::run(&workspace, cli.json, args),
+        Command::Task(args) => task_cmd::run(&workspace, cli.json, args),
         Command::CleanupPlan(args) => cleanup::run(&workspace, cli.json, args),
         Command::Workflows(args) => workflows::run(&workspace, cli.json, args),
         Command::Workspace(_) => unreachable!("handled before workspace discovery"),

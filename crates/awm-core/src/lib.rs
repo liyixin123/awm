@@ -30,8 +30,10 @@ mod status_edit;
 mod tag_edit;
 mod tags;
 mod task;
+mod task_ops;
 mod timestamp;
 mod trace;
+mod workspace_init;
 
 pub use body_edit::{update_task_body, BodyEditResult};
 pub use cleanup::{
@@ -54,6 +56,14 @@ pub use tags::{
     load_tag_dictionary, TagColor, TagDefinition, TagDictionary, TagDictionaryLoad, TagGroup,
 };
 pub use task::{ScanResult, TaskStatus, TaskSummary};
+pub use task_ops::{
+    check_all_tasks, check_task, create_task, validate_task_name, CreateTaskOptions,
+    CreateTaskResult, TaskCheckAllReport, TaskCheckIssue, TaskCheckReport, TaskOpsError,
+};
+pub use workspace_init::{
+    init_workspace, InitWorkspaceOptions, InitWorkspaceResult, SampleTaskOutcome, SampleTaskStatus,
+    SAMPLE_TASK_NAME,
+};
 
 mod stats;
 pub use stats::{

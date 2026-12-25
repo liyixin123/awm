@@ -32,7 +32,7 @@ pub(crate) fn scan_traces(trace_root: &Path, warnings: &mut Vec<String>) -> Vec<
     tasks
 }
 
-fn valid_date(date: &str) -> bool {
+pub(crate) fn valid_date(date: &str) -> bool {
     NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .is_ok_and(|parsed| parsed.format("%Y-%m-%d").to_string() == date)
         && date.len() == 10

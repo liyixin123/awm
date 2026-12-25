@@ -1,8 +1,10 @@
 //! Dialog for managing configured Workspace repositories and active selection.
 
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use awm_core::{Workspace, WorkspaceConfig, WorkspaceEntry};
+use awm_core::{init_workspace, InitWorkspaceOptions, Workspace, WorkspaceConfig, WorkspaceEntry};
 use gpui::{
     div, prelude::FluentBuilder as _, App, AppContext as _, Context, Entity, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
@@ -10,12 +12,69 @@ use gpui::{
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     dialog::Confirm,
     h_flex,
     input::{Enter, Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
+    tab::{Tab, TabBar},
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DialogMode {
+    AddExisting,
+    CreateNew,
+}
+
+impl DialogMode {
+    const ALL: [Self; 2] = [Self::AddExisting, Self::CreateNew];
+
+    fn index(self) -> usize {
+        match self {
+            Self::AddExisting => 0,
+            Self::CreateNew => 1,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::AddExisting => "Add Existing",
+            Self::CreateNew => "Create New",
+        }
+    }
+}
+
+/// Result of checking a target directory for creating/initializing a Workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CreateCheck {
+    Unset,
+    ReadyNew,
+    ReadyExisting,
+    Invalid(String),
+}
+
+impl CreateCheck {
+    fn from_path(path: &str) -> Self {
+        let path = path.trim();
+        if path.is_empty() {
+            return Self::Unset;
+        }
+        let target = Path::new(path);
+        match fs::symlink_metadata(target) {
+            Ok(meta) if !meta.is_dir() => {
+                Self::Invalid(format!("Path exists and is not a directory: {path}"))
+            }
+            Ok(_) => Self::ReadyExisting,
+            Err(error) if error.kind() == ErrorKind::NotFound => Self::ReadyNew,
+            Err(error) => Self::Invalid(format!("Cannot inspect {path}: {error}")),
+        }
+    }
+
+    fn is_ok(&self) -> bool {
+        matches!(self, Self::ReadyNew | Self::ReadyExisting)
+    }
+}
 
 /// Result of checking a typed path against the filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +179,49 @@ fn save_workspace_config(
     Ok(updated)
 }
 
+/// Initialize a new Agent Workspace skeleton at `target_path`, register it in
+/// `config` as the active Workspace, and persist to `config_path`.
+fn create_and_save_workspace(
+    config: &WorkspaceConfig,
+    name: Option<&str>,
+    target_path: &str,
+    with_sample: bool,
+    config_path: Option<&Path>,
+) -> Result<WorkspaceConfig, String> {
+    match CreateCheck::from_path(target_path) {
+        CreateCheck::Unset => {
+            return Err("Enter a target directory path for the new Workspace.".into());
+        }
+        CreateCheck::Invalid(message) => return Err(message),
+        CreateCheck::ReadyNew | CreateCheck::ReadyExisting => {}
+    }
+    let cfg_path = config_path
+        .ok_or_else(|| "The configuration directory is unavailable on this platform".to_string())?;
+    let init = init_workspace(&InitWorkspaceOptions {
+        path: PathBuf::from(target_path.trim()),
+        with_sample,
+        dry_run: false,
+    })
+    .map_err(|error| error.to_string())?;
+
+    let mut updated = config.clone();
+    let existing_name = updated
+        .find(&init.path.to_string_lossy())
+        .map(|entry| entry.name.clone());
+    if let Some(existing_name) = existing_name {
+        updated
+            .set_active(&existing_name)
+            .map_err(|error| error.to_string())?;
+    } else {
+        let trimmed_name = name.map(str::trim).filter(|value| !value.is_empty());
+        updated
+            .add(trimmed_name, init.path, true)
+            .map_err(|error| error.to_string())?;
+    }
+    updated.save(cfg_path).map_err(|error| error.to_string())?;
+    Ok(updated)
+}
+
 /// Persist switching the active workspace in `config_path`.
 pub(crate) fn persist_active_workspace(
     config_path: Option<&Path>,
@@ -141,16 +243,27 @@ fn absolute(value: &str) -> Option<PathBuf> {
 }
 
 pub struct WorkspaceDialog {
+    mode: DialogMode,
     config: WorkspaceConfig,
     name: Entity<InputState>,
     workspace: Entity<InputState>,
+    create_path: Entity<InputState>,
+    with_sample: bool,
     config_path: Option<PathBuf>,
     error: Option<String>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl WorkspaceDialog {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_mode(DialogMode::AddExisting, window, cx)
+    }
+
+    pub fn new_create_mode(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_mode(DialogMode::CreateNew, window, cx)
+    }
+
+    fn with_mode(mode: DialogMode, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let config_path = Workspace::config_path();
         let (config, error) = match config_path.as_deref() {
             Some(path) => WorkspaceConfig::load(path)
@@ -173,6 +286,8 @@ impl WorkspaceDialog {
                 "Repository containing tasks/",
             )
         });
+        let create_path =
+            cx.new(|cx| path_input(window, cx, None, "Target directory for the new Workspace"));
         let name_sub = cx.subscribe(&name, |view, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 view.error = None;
@@ -192,26 +307,55 @@ impl WorkspaceDialog {
                     InputAction::None => {}
                 },
             );
+        let create_path_sub = cx.subscribe_in(
+            &create_path,
+            window,
+            |view, _, event, window, cx| match input_action(event) {
+                InputAction::ClearError => {
+                    view.error = None;
+                    cx.notify();
+                }
+                InputAction::Submit => view.confirm(window, cx),
+                InputAction::None => {}
+            },
+        );
         Self {
+            mode,
             config,
             name,
             workspace,
+            create_path,
+            with_sample: true,
             config_path,
             error,
-            _subscriptions: [name_sub, workspace_sub],
+            _subscriptions: [name_sub, workspace_sub, create_path_sub],
         }
     }
 
     /// Persist list edits and optional new/active workspace path; `Err` keeps the dialog open.
     pub fn save(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let name_val = self.name.read(cx).value().to_string();
-        let path_val = self.value(cx);
-        let result = save_workspace_config(
-            &self.config,
-            Some(&name_val),
-            &path_val,
-            self.config_path.as_deref(),
-        );
+        let result = match self.mode {
+            DialogMode::AddExisting => {
+                let path_val = self.value(cx);
+                save_workspace_config(
+                    &self.config,
+                    Some(&name_val),
+                    &path_val,
+                    self.config_path.as_deref(),
+                )
+            }
+            DialogMode::CreateNew => {
+                let target_val = self.create_value(cx);
+                create_and_save_workspace(
+                    &self.config,
+                    Some(&name_val),
+                    &target_val,
+                    self.with_sample,
+                    self.config_path.as_deref(),
+                )
+            }
+        };
         match result {
             Ok(updated) => {
                 self.config = updated;
@@ -271,7 +415,10 @@ impl WorkspaceDialog {
     }
 
     fn confirm(&self, window: &mut Window, cx: &mut App) {
-        let handle = self.workspace.focus_handle(cx);
+        let handle = match self.mode {
+            DialogMode::AddExisting => self.workspace.focus_handle(cx),
+            DialogMode::CreateNew => self.create_path.focus_handle(cx),
+        };
         let window_handle = window.window_handle();
         // Defer so `Dialog`'s `on_ok` runs after `subscribe_in` releases `self`.
         cx.defer(move |cx| {
@@ -285,24 +432,41 @@ impl WorkspaceDialog {
         self.workspace.read(cx).value().to_string()
     }
 
+    fn create_value(&self, cx: &App) -> String {
+        self.create_path.read(cx).value().to_string()
+    }
+
     pub fn focus_workspace(&self, window: &mut Window, cx: &mut App) {
-        self.workspace.focus_handle(cx).focus(window, cx);
+        match self.mode {
+            DialogMode::AddExisting => self.workspace.focus_handle(cx).focus(window, cx),
+            DialogMode::CreateNew => self.create_path.focus_handle(cx).focus(window, cx),
+        }
     }
 
     fn set_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let value = SharedString::from(path.to_string_lossy().into_owned());
-        self.workspace
-            .update(cx, |input, cx| input.set_value(value, window, cx));
+        match self.mode {
+            DialogMode::AddExisting => self
+                .workspace
+                .update(cx, |input, cx| input.set_value(value, window, cx)),
+            DialogMode::CreateNew => self
+                .create_path
+                .update(cx, |input, cx| input.set_value(value, window, cx)),
+        }
         self.error = None;
         cx.notify();
     }
 
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = match self.mode {
+            DialogMode::AddExisting => "Choose the agent-workspace repository",
+            DialogMode::CreateNew => "Choose a directory for the new Agent Workspace",
+        };
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Choose the agent-workspace repository".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn_in(window, async move |dialog, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
@@ -513,14 +677,109 @@ impl WorkspaceDialog {
                     .child(hint),
             )
     }
+
+    fn create_field(&self, check: CreateCheck, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (icon, hint, color) = match check {
+            CreateCheck::ReadyNew => (
+                IconName::CircleCheck,
+                "Directory will be created with the minimal Chinese Workspace skeleton.".into(),
+                theme.success,
+            ),
+            CreateCheck::ReadyExisting => (
+                IconName::Info,
+                "Existing directory: missing skeleton files will be added without overwriting existing ones.".into(),
+                theme.info,
+            ),
+            CreateCheck::Invalid(message) => (IconName::CircleX, message, theme.danger),
+            CreateCheck::Unset => (
+                IconName::Info,
+                "Choose a target folder to initialize a new Agent Workspace and activate it."
+                    .into(),
+                theme.muted_foreground,
+            ),
+        };
+        v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Create New Workspace"),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(gpui::px(150.))
+                            .child(Input::new(&self.name).cleanable(true)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .on_action(|action: &Enter, _, cx| {
+                                // Submit once via `InputEvent::PressEnter` instead of also
+                                // letting `Dialog`'s `enter -> Confirm` binding fire.
+                                if should_handle_enter(action) {
+                                    cx.stop_propagation();
+                                } else {
+                                    cx.propagate();
+                                }
+                            })
+                            .child(Input::new(&self.create_path).cleanable(true)),
+                    )
+                    .child(
+                        Button::new("create-browse")
+                            .label("Browse…")
+                            .on_click(cx.listener(|view, _, window, cx| view.browse(window, cx))),
+                    ),
+            )
+            .child(
+                Checkbox::new("create-with-sample")
+                    .checked(self.with_sample)
+                    .label("Create sample welcome task")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.with_sample = !view.with_sample;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(color)
+                    .child(Icon::new(icon).xsmall())
+                    .child(hint),
+            )
+    }
 }
 
 impl Render for WorkspaceDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let check = Check::from_path(&self.value(cx));
-        let valid = check.is_ok();
+        let (valid, save_label) = match self.mode {
+            DialogMode::AddExisting => (Check::from_path(&self.value(cx)).is_ok(), "Save & Reload"),
+            DialogMode::CreateNew => (
+                CreateCheck::from_path(&self.create_value(cx)).is_ok(),
+                "Create & Open",
+            ),
+        };
         let env_override = Workspace::env_override();
+        let mode_tabs = TabBar::new("workspace-dialog-mode")
+            .underline()
+            .small()
+            .selected_index(self.mode.index())
+            .children(DialogMode::ALL.map(|mode| Tab::new().label(mode.label())))
+            .on_click(cx.listener(|view, index: &usize, window, cx| {
+                let next = DialogMode::ALL[*index];
+                if view.mode != next {
+                    view.mode = next;
+                    view.error = None;
+                    view.focus_workspace(window, cx);
+                    cx.notify();
+                }
+            }));
         v_flex()
             .gap_4()
             .when_some(env_override, |dialog, (var, path)| {
@@ -543,8 +802,17 @@ impl Render for WorkspaceDialog {
                         )),
                 )
             })
-            .child(self.workspace_list(cx))
-            .child(self.field(check, cx))
+            .child(mode_tabs)
+            .when(self.mode == DialogMode::AddExisting, |dialog| {
+                let check = Check::from_path(&self.value(cx));
+                dialog
+                    .child(self.workspace_list(cx))
+                    .child(self.field(check, cx))
+            })
+            .when(self.mode == DialogMode::CreateNew, |dialog| {
+                let check = CreateCheck::from_path(&self.create_value(cx));
+                dialog.child(self.create_field(check, cx))
+            })
             .when_some(self.error.clone(), |dialog, error| {
                 dialog.child(
                     h_flex()
@@ -584,7 +852,7 @@ impl Render for WorkspaceDialog {
                                 Button::new("save")
                                     .primary()
                                     .disabled(!valid)
-                                    .label("Save & Reload")
+                                    .label(save_label)
                                     .on_click(|_, window, cx| {
                                         window.dispatch_action(
                                             Box::new(Confirm { secondary: false }),
@@ -847,5 +1115,113 @@ mod tests {
             apply_workspace_input(config, None, &first.display().to_string()).unwrap();
         assert_eq!(reactivated.list().len(), 2);
         assert_eq!(reactivated.active_workspace.as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn create_check_distinguishes_unset_new_existing_and_file() {
+        let fixture = tempfile::tempdir().unwrap();
+        let new_dir = fixture.path().join("new-ws");
+        let existing_dir = fixture.path().join("existing-ws");
+        let file = fixture.path().join("plain-file");
+        fs::create_dir_all(&existing_dir).unwrap();
+        fs::write(&file, "x").unwrap();
+
+        assert_eq!(
+            super::CreateCheck::from_path("   "),
+            super::CreateCheck::Unset
+        );
+        assert!(!super::CreateCheck::Unset.is_ok());
+
+        assert_eq!(
+            super::CreateCheck::from_path(&new_dir.display().to_string()),
+            super::CreateCheck::ReadyNew
+        );
+        assert!(super::CreateCheck::ReadyNew.is_ok());
+
+        assert_eq!(
+            super::CreateCheck::from_path(&existing_dir.display().to_string()),
+            super::CreateCheck::ReadyExisting
+        );
+        assert!(super::CreateCheck::ReadyExisting.is_ok());
+
+        let invalid = super::CreateCheck::from_path(&file.display().to_string());
+        assert!(matches!(invalid, super::CreateCheck::Invalid(_)));
+        assert!(!invalid.is_ok());
+    }
+
+    #[test]
+    fn create_and_save_workspace_rejects_file_and_initializes_with_sample_toggle() {
+        let fixture = tempfile::tempdir().unwrap();
+        let config_path = fixture.path().join("config.toml");
+
+        // Regular file is rejected without touching config.
+        let file = fixture.path().join("not-a-dir");
+        fs::write(&file, "hello").unwrap();
+        let err = super::create_and_save_workspace(
+            &WorkspaceConfig::default(),
+            Some("bad"),
+            &file.display().to_string(),
+            true,
+            Some(&config_path),
+        )
+        .unwrap_err();
+        assert!(err.contains("not a directory"), "{err}");
+        assert!(!config_path.exists());
+
+        // Creating a new workspace with_sample=true initializes skeleton, sample task, and activates it.
+        let ws_with_sample = fixture.path().join("ws-sample");
+        let cfg = super::create_and_save_workspace(
+            &WorkspaceConfig::default(),
+            Some("sample"),
+            &ws_with_sample.display().to_string(),
+            true,
+            Some(&config_path),
+        )
+        .unwrap();
+        assert_eq!(cfg.active_workspace.as_deref(), Some("sample"));
+        assert!(ws_with_sample.join("AGENTS.md").is_file());
+        let sample_tasks = awm_core::scan_workspace(&awm_core::Workspace {
+            trace_root: Some(ws_with_sample.join("tasks")),
+            warnings: Vec::new(),
+            tag_dictionary: None,
+        });
+        assert_eq!(sample_tasks.tasks.len(), 1);
+
+        // Creating on an existing directory preserves custom files and honors with_sample=false.
+        let ws_existing = fixture.path().join("ws-existing");
+        fs::create_dir_all(&ws_existing).unwrap();
+        fs::write(ws_existing.join("AGENTS.md"), "# Keep me\n").unwrap();
+        let cfg2 = super::create_and_save_workspace(
+            &cfg,
+            Some("existing"),
+            &ws_existing.display().to_string(),
+            false,
+            Some(&config_path),
+        )
+        .unwrap();
+        assert_eq!(cfg2.list().len(), 2);
+        assert_eq!(cfg2.active_workspace.as_deref(), Some("existing"));
+        assert_eq!(
+            fs::read_to_string(ws_existing.join("AGENTS.md")).unwrap(),
+            "# Keep me\n"
+        );
+        let existing_tasks = awm_core::scan_workspace(&awm_core::Workspace {
+            trace_root: Some(ws_existing.join("tasks")),
+            warnings: Vec::new(),
+            tag_dictionary: None,
+        });
+        assert!(existing_tasks.tasks.is_empty());
+
+        // Re-running on an already registered path activates it without duplicating.
+        let cfg3 = super::create_and_save_workspace(
+            &cfg2,
+            Some("ignored-alias"),
+            &ws_with_sample.display().to_string(),
+            false,
+            Some(&config_path),
+        )
+        .unwrap();
+        assert_eq!(cfg3.list().len(), 2);
+        assert_eq!(cfg3.active_workspace.as_deref(), Some("sample"));
     }
 }
